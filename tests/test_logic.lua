@@ -2,6 +2,7 @@
 local source = debug.getinfo(1, "S").source:sub(2)
 local root = source:match("^(.*)/tests/test_logic.lua$")
 local logic = dofile(root .. "/hammerspoon/selection_logic.lua")
+local english = dofile(root .. "/hammerspoon/english_lookup.lua")
 local count = 0
 local function check(ok, message)
   assert(ok, message); count = count + 1
@@ -10,6 +11,29 @@ check(logic.trim(" \nhello\t") == "hello", "trim")
 check(logic.trim(" \n") == nil, "blank")
 check(logic.trim("hello\0") == nil, "null")
 check(logic.trim(string.rep("a", 2049)) == nil, "size limit")
+local gap = string.rep(" ", 2046)
+local exact = "中" .. gap .. "🙂"
+check(logic.trim("\t" .. exact .. "\r\n") == exact, "preserve a long internal gap at the UTF-8 limit")
+check(logic.trim(exact .. "x") == nil, "reject an oversized selection with internal whitespace")
+check(logic.trim("a" .. string.rep(" ", 8192) .. "b") == nil, "reject a much longer gap")
+check(logic.trim("x" .. string.rep("\t", 8192)) == "x", "strip trailing padding before size check")
+check(logic.trim("a\255 ") == nil, "reject malformed UTF-8 after trimming")
+local normalized, runs = english.normalize("  We’re" .. gap .. "HERE\t now\n")
+check(normalized == "we're here now" and runs == 2, "collapse only internal runs and count them")
+normalized, runs = english.normalize(" \t\r\n")
+check(normalized == "" and runs == 0, "blank key has no internal runs")
+-- Standalone Lua starts in C. Never change the desktop host's locale.
+local ctype = not hs and os.setlocale(nil, "ctype")
+if ctype then os.setlocale("en_US.UTF-8", "ctype") end
+local padding = " \t\n\v\f\r"
+local mixed = "印章 café 🐠"
+check(logic.trim(padding .. mixed .. padding) == mixed, "ASCII whitespace at both ends")
+check(logic.trim("印章") == "印章" and logic.trim("印章" .. padding) == "印章", "UTF-8 tail byte 0xA0")
+normalized, runs = english.normalize(padding .. "印章" .. padding .. "CAFé 🐠" .. padding)
+check(normalized == mixed and runs == 2, "preserve non-ASCII bytes and count only internal runs")
+check(logic.wrap("印章 🐠", 10)[1] == "印章 🐠", "wrap keeps complete UTF-8 characters")
+check(not logic.looksLikeSentence(("印章"):rep(5)), "UTF-8 continuation bytes are not separators")
+if ctype then os.setlocale(ctype, "ctype") end
 check(logic.hasChinese("hello 你好"), "Chinese")
 check(not logic.hasChinese("definition"), "English is not Chinese")
 check(logic.looksLikeSentence("I love you"), "short sentence without punctuation")
