@@ -1,6 +1,6 @@
 -- Execute in Hammerspoon with dofile; no shortcuts or system state are changed.
 local source = debug.getinfo(1, "S").source:sub(2)
-local root = source:match("^(.*)/tests/test_logic.lua$")
+local root = source:match("^(.*)/tests/test_logic.lua$") or "."
 local logic = dofile(root .. "/hammerspoon/selection_logic.lua")
 local count = 0
 local function check(ok, message)
@@ -33,4 +33,9 @@ cache.put("c", 3, 3)
 check(cache.get("b", 3) == nil, "LRU eviction")
 check(cache.get("a", 10) == nil, "TTL boundary")
 cache.clear(); check(cache.size() == 0, "cache clear")
+-- This is the common pure-Lua entry for the standalone and desktop runners.
+-- Run the session suite before reporting success, even when invoked via -E.
+local runSession = assert(loadfile(root .. "/tests/test_word_session.lua", "t", _ENV))
+local sessionChecks = runSession()
+assert(type(sessionChecks) == "number" and sessionChecks > 0, "missing word session assertions")
 print("Logic tests passed: " .. count)
