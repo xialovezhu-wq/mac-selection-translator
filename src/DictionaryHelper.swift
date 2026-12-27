@@ -108,8 +108,15 @@ func standaloneWord(_ text: String) -> String? {
 
 func dictionaryHeading(_ definition: String) -> String? {
     guard let separator = definition.range(of: " | ") else { return nil }
-    let heading = String(definition[..<separator.lowerBound])
+    var heading = String(definition[..<separator.lowerBound])
         .trimmingCharacters(in: .whitespacesAndNewlines)
+    // A title can contain its own section letter. Only the final marker may start a POS list.
+    if heading.contains("."), let marker = heading.range(of: #"\s+[A-G]\.\s*(?=[^.]*$)"#, options: .regularExpression) {
+        let tags = heading[marker.upperBound...].components(separatedBy: "&")
+        if tags.allSatisfy({ partOfSpeechNames[$0.trimmingCharacters(in: .whitespaces).lowercased()] != nil }) {
+            heading.removeSubrange(marker.lowerBound...)
+        }
+    }
     // Homographs in the installed dictionary use headings such as "box 1".
     return heading.replacingOccurrences(of: "(?: [0-9]+|[¹²³⁴⁵⁶⁷⁸⁹⁰]+)$", with: "",
                                          options: .regularExpression)
