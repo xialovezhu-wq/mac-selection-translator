@@ -1,9 +1,10 @@
 import Foundation
+import Darwin
 import CoreServices
 import Translation
 import NaturalLanguage
 
-// One request per process. No query files, history, network client, or shell.
+// No query files, history, network client, or shell. Sessions are opt-in.
 struct Request: Decodable {
     let text: String
     let forceSentence: Bool?
@@ -155,9 +156,10 @@ func dictionaryDefinition(_ text: String) -> DictionaryEntry? {
 
 @main
 struct DictionaryHelper {
+    private static let limit = 65_536
+
     private static func readRequest() -> Request? {
         let args = CommandLine.arguments
-        let limit = 65_536
         let input: Data
         if args.contains("--input-bytes") {
             guard args.count == 3, args[1] == "--input-bytes",
@@ -173,7 +175,35 @@ struct DictionaryHelper {
         return try? JSONDecoder().decode(Request.self, from: input)
     }
 
+    @MainActor
+    private static func serveWords() async {
+        emit(["ready": "word-session-v1"])
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        var line = Data()
+        while true {
+            // A short read is normal for a pipe. EOF discards an unfinished frame.
+            let length = Darwin.read(STDIN_FILENO, &buffer, buffer.count)
+            if length < 0 && errno == EINTR { continue }
+            guard length > 0 else { return }
+            for byte in buffer.prefix(length) {
+                if byte == 10 {
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    let request = line.count <= limit ? try? JSONDecoder().decode(Request.self, from: line) : nil
+                    line.removeAll(keepingCapacity: true)
+                    await respond(to: request, start: start)
+                } else if line.count <= limit {
+                    // Keep one overflow byte, then drain to LF to recover framing.
+                    line.append(byte)
+                }
+            }
+        }
+    }
+
     static func main() async {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--word-session"]) {
+            await serveWords()
+            return
+        }
         if CommandLine.arguments.contains("--health") && !CommandLine.arguments.contains("--input-bytes") {
             var status = "requires_macos_26"
             if #available(macOS 26.0, *) {
@@ -190,7 +220,12 @@ struct DictionaryHelper {
         }
 
         let start = DispatchTime.now().uptimeNanoseconds
-        guard let request = readRequest() else {
+        await respond(to: readRequest(), start: start)
+    }
+
+    @MainActor
+    private static func respond(to request: Request?, start: UInt64) async {
+        guard let request else {
             emit(Response(ok: false, error: "invalid_request", message: "输入格式无效。"))
             return
         }

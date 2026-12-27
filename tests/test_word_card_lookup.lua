@@ -10,7 +10,7 @@ function stmt:step()
   if key==failOnce then failOnce=nil;return sql.BUSY end
   return rows[key] and sql.ROW or sql.DONE
 end
-function stmt:get_values() return {key,rows[key],"[]"} end
+function stmt:get_values() return {key=="otters" and "otter" or key,rows[key],"[]"} end
 function stmt:reset() end
 function stmt:finalize() end
 function sql.open()
@@ -43,9 +43,9 @@ for i=1,40 do
     form="otter",sentence="A sea otter swam."}
 end
 local base={{gloss="基础释义"}}
-local function card(history)
+local function card(history,page)
   calls,steps=0,0
-  local result=cards.withHistory(base,"otter",{lookupTerm="otter"},history,nil)
+  local result=cards.withHistory(base,"otter",{lookupTerm="otter"},history,page)
   assert(calls==steps,"dictionary reader calls should agree with SQL statements")
   return result
 end
@@ -68,6 +68,28 @@ check(card(contacts)[1].gloss=="海獭", "A missed phrase can become a hit on th
 failOnce="sea otter"
 result=card(contacts)
 check(result[1].gloss=="新的释义" and result[2].gloss=="海獭","retry a transient error")
+
+local record={id=42,day="D1",kind="reading",form="otter",meaning="名词：已核义",sentence="A sea otter swam."}
+local known=card({record})[1]
+check(calls==0 and known.term=="otter" and known.confirmedGloss=="已核义" and
+      known.blocks[known.focusIndex].zh=="已核义", "An aligned gloss needs no dictionary probes")
+rows.otters="复数"
+record.sentence="Two otters swam."
+local plural=card({record})[1]
+check(plural.blocks and plural.blocks[plural.focusIndex].en=="otters" and plural.gloss=="已核义",
+      "A known meaning still needs inflection matching")
+record.sentence="A sea otter swam."
+for _,meaning in ipairs({"English only","DOC-REF-12 标签"}) do
+  record.meaning=meaning
+  check(card({record})[1].gloss=="新的释义", "An unusable gloss must fall back to the word")
+end
+record.form,record.meaning="other","已核义"
+check(card({record})[1].gloss=="海獭", "A mismatched form cannot override a phrase")
+record.form,record.meaning="river otter",""
+local saved=card({record})[1]
+check(saved.usage and saved.usage.en=="river otter" and saved.term=="sea otter",
+      "An unverified saved form can coexist with a matched phrase")
+check(card({}, {sentence=record.sentence})[1].gloss=="海獭", "An unlabelled page still resolves phrases")
 rows["sea otter"]=nil
 check(card(contacts)[1].gloss=="新的释义", "A removed phrase must not survive its card")
 
