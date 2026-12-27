@@ -7,7 +7,7 @@ case "$(uname -m)" in
   arm64) speech_test_target=arm64-apple-macosx15.0 ;;
   *) speech_test_target=x86_64-apple-macosx15.0 ;;
 esac
-xcrun swiftc -O -parse-as-library -target "$speech_test_target" src/SpeechEngine.swift tests/SpeechPolicyTests.swift -o build/test-speech-policy
+xcrun swiftc -parse-as-library -target "$speech_test_target" src/SpeechEngine.swift tests/SpeechPolicyTests.swift -o build/test-speech-policy
 build/test-speech-policy
 if command -v hs >/dev/null 2>&1; then
   # Pass the path as a Lua literal via JSON escaping; do not interpolate selected text.
