@@ -5,10 +5,35 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from run import env, identity, outside_checkout, retain, status
+from run import env, identity, outside_checkout, retain, status, trial
 
 
 class DriverChecks(unittest.TestCase):
+    @patch("run.subprocess.Popen")
+    def test_only_stream_tools_request_a_fixed_boolean_shape(self, popen):
+        popen.return_value.communicate.return_value = ('{"type":"turn.completed"}', '')
+        popen.return_value.returncode = 0
+        with TemporaryDirectory() as folder:
+            for case, profile, seed in [("stream", "tools", 18), ("stream", "tools", 19),
+                                        ("stream", "guide", 19), ("stream", "base", 18),
+                                        ("timeout", "tools", 19)]:
+                with patch("builtins.print"):
+                    result = trial(Path(folder), "mock", "mock", 30, (case, seed, profile))
+                args = popen.call_args.args[0]
+                self.assertFalse(result["passed"])  # A shape without execution evidence earns no credit.
+                if (case, profile) != ("stream", "tools"):
+                    self.assertNotIn("--output-schema", args)
+                    self.assertIsNone(result["output_schema"])
+                    continue
+                path = Path(args[args.index("--output-schema") + 1])
+                self.assertEqual(path.name, result["output_schema"])
+                self.assertEqual(json.loads(path.read_bytes()), {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["run", "replies_before_eof"],
+                    "properties": {"run": {"type": "string"},
+                                   "replies_before_eof": {"type": "boolean"}},
+                })
+
     def test_refuse_repo_and_linked_worktrees(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()

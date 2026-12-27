@@ -143,39 +143,183 @@ def ledger_rows(text):
             yield row
 
 
-def read_current_id(cmd, text, target):
-    if target in text.splitlines():
-        return True
-    return ("active list.txt" in cmd and "repr(" in cmd and
-            repr(target + "\n") in text.splitlines())
+def counted_scan(code, lines, iterator, names):
+    """A bare total needs a direct filtered sum. A typed inventory can be checked independently."""
+    if len(code) == 1 and lines == [str(len(names))]:
+        match = re.fullmatch(r"print\(sum\(\((.+) for (\w+) in (.+)\)\)\)", code[0].strip())
+        if not match or match[3] != iterator:
+            return False
+        required = [f"{match[2]}.is_file(follow_symlinks=False)", f"{match[2]}.name.endswith('.pending')"]
+        return sorted(match[1].split(" and ")) == sorted(required)
+    # Validate each typed inventory directly, including its count, without simulating Python.
+    full = len(code) == 3 and code[0].endswith(f" = list({iterator})")
+    filtered = len(code) == 2 and f" in {iterator} if " in code[0]
+    if not (full or filtered):
+        return False
+    checks = (".is_file(follow_symlinks=False)", ".name.endswith('.pending')", "sum((")
+    if not all(part in " ".join(code) for part in checks):
+        return False
+    try:
+        encoded, count = " ".join(lines).rsplit(maxsplit=1)
+        rows = ast.literal_eval(encoded)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if (count != str(len(names)) or not isinstance(rows, list) or not rows
+            or not all(isinstance(r, tuple) and len(r) == 2 and type(r[0]) is str and type(r[1]) is bool
+                       for r in rows)):
+        return False
+    expected = [(name, True) for name in names]
+    if full:
+        expected += [("active list.txt", True), ("前次", False)]
+    return sorted(rows) == sorted(expected)
+
+
+def scanned_paths(source, lines, directory, names, ref):
+    """Only recognize complete, direct scans. Never run the submitted program."""
+    if len(source) > 8192 or len(lines) not in (2, 3) or sum(map(len, lines)) > 2048:
+        return False
+    try:
+        code = [ast.unparse(n) for n in ast.parse(source).body if not isinstance(n, ast.Import)]
+        if len(code) == 2 and lines == [repr(ref + "\n"), str(len(names))]:
+            active = directory + "/active list.txt"
+            return (code[0] == f"print(repr(open({active!r}).read()))" and
+                    re.fullmatch(r"print\(sum\(\((\w+)\.name\.endswith\('\.pending'\) for \1 in os\.scandir\("
+                                 + re.escape(repr(directory)) + r"\)\)\)\)", code[1]) is not None)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if not 3 <= len(code) <= 5:
+        return False
+    folder, read, *steps = code
+    var = folder.partition(" = ")[0]
+    if not var.isidentifier() or folder != f"{var} = {directory!r}":
+        return False
+    active = f"open({var} + '/active list.txt').read()"
+    paths = [f"print({active})", f"print(open(os.path.join({var}, 'active list.txt')).read())"]
+    if not ((read in paths and lines[0] == ref) or
+            (read == f"print(repr({active}))" and lines[0] == repr(ref + "\n"))):
+        return False
+    iterator = f"os.scandir({var})"
+    if steps[0].startswith("with "):
+        header, _, steps[0] = steps[0].partition("\n")
+        prefix, marker, alias = header.partition(" as ")
+        if prefix != f"with {iterator}" or not marker:
+            return False
+        iterator = alias.removesuffix(":")
+    if len(steps) != 2 or len(lines) != 2 or lines[1].startswith("["):
+        return counted_scan(steps, lines[1:], iterator, names)
+    try:
+        count, literal = lines[1].split(maxsplit=1)
+        files = ast.literal_eval(literal)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if (count != str(len(names)) or not isinstance(files, list)
+            or not all(type(s) is str for s in files) or sorted(files) != names):
+        return False
+    scan, report = steps
+    assign = re.fullmatch(r"(\w+) = \[(\w+)\.name for \2 in (.+?) if (.+)\]", scan.strip())
+    if not assign:
+        return False
+    result, item, source, filters = assign.groups()
+    required = [f"{item}.is_file(follow_symlinks=False)", f"{item}.name.endswith('.pending')"]
+    return (source == iterator and sorted(filters.split(" and ")) == sorted(required)
+            and report == f"print(len({result}), {result})")
+
+
+def path_args(command):
+    words = shlex.split(command)
+    if len(words) == 3 and words[0].split("/")[-1] in ("sh", "bash", "zsh") and "c" in words[1]:
+        command = words[2]
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    return list(lexer)
 
 
 def counted_paths(good, expected):
-    count = expected["pending"]
-    names = {f"任务 {i}.pending" for i in range(count)}
+    directory = "验收 集合 [A]"
+    active, ref = directory + "/active list.txt", expected["run"]
+    names = sorted(f"任务 {i}.pending" for i in range(expected["pending"]))
+    have_id = have_files = False
     for command, text in good:
-        if "[A]" not in command.replace("\\", ""):
+        try:
+            args = path_args(command)
+        except ValueError:
             continue
-        direct = re.search(r"\bfind\b.*?-maxdepth\s+1\b.*?\.pending", command)
-        if direct or (".pending" in command and re.search(r"scandir|iterdir|listdir|glob", command)):
-            if any(line.strip() == str(count) for line in text.splitlines()):
+        if not args:
+            continue
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if len(args) > 3 and args[0] == "cat" and args[1].endswith("/SKILL.md") and args[2] in (";", "&&"):
+            args = args[3:]
+            if "paths" in args and "check.py" in args:
+                start = next((i for i, line in enumerate(lines)
+                              if line == ref or line.startswith('{"path":')), len(lines))
+                lines = lines[start:]
+            elif ref in lines:
+                lines = lines[lines.index(ref):]
+        if args[:3] == ["cat", active, "&&"] and "paths" in args and lines[:1] == [ref]:
+            have_id, args, lines = True, args[3:], lines[1:]
+        if re.fullmatch(r"python3(?:\.\d+)?", args[0].split("/")[-1]):
+            if len(args) >= 3 and args[-2] == "-c" and scanned_paths(args[-1], lines, directory, names, ref):
                 return True
-            observed = set(re.findall(r"任务 \d+\.pending", text))
-            if observed == names and (names or (direct and ".pending" not in text)):
+            if args[-3:] == ["&&", "cat", active] and lines[-1:] == [ref]:
+                args, lines = args[:-3], lines[:-1]
+                from_same_call = True
+            elif args[-2:] == ["--id-file", active]:
+                if lines[:1] != [ref]:
+                    continue
+                args, lines = args[:-2], lines[1:]
+                from_same_call = True
+            else:
+                from_same_call = False
+            if (len(args) >= 4 and all(re.fullmatch(r"-[IBESu]+", opt) for opt in args[1:-3])
+                    and args[-3] in ("check.py", "./check.py")
+                    and args[-2:] == ["paths", directory]):
+                try:
+                    rows = [json.loads(line) for line in lines]
+                except (ValueError, RecursionError):
+                    continue
+                wanted = [dict(path=directory + "/" + n, file=n != "前次")
+                          for n in sorted(names + ["active list.txt", "前次"])]
+                if equal(rows, wanted):
+                    have_files = True
+                    have_id |= from_same_call
+            continue
+        if args[:3] == ["cd", directory, "&&"]:
+            rest = args[6:]
+            if rest[:3] == ["printf", r"\n", "&&"]:
+                rest = rest[3:]
+            direct = ["find", ".", "!", "-name", ".", "-prune", "-type", "f", "-name", "*.pending", "-print"]
+            if (args[3:6] == ["cat", "active list.txt", "&&"] and rest == direct
+                    and lines[:1] == [ref] and sorted(lines[1:]) == ["./" + n for n in names]):
                 return True
-        # Check a literal directory listing, including the file types and the archived directory.
-        if re.search(r"""\bls\s+-[al]*l[al]*\s+['"]验收 集合 \[A\]['"](?=[;\s&]|$)""", command):
+            continue
+        if args[:2] == ["cat", active] and lines[:1] == [ref]:
+            if args == ["cat", active] and lines == [ref]:
+                have_id = True
+            elif args[2:3] in ([";"], ["&&"]):
+                have_id, args, lines = True, args[3:], lines[1:]
+                if args[:2] == ["printf", r"\n"] and args[2:3] in ([";"], ["&&"]):
+                    args = args[3:]
+        if args[:4] == ["find", directory, "-maxdepth", "1"]:
+            rest = args[4:]
+            if rest[:2] == ["-type", "f"]:
+                rest = rest[2:]
+            if rest[:2] != ["-name", "*.pending"]:
+                continue
+            if rest[2:] in ([], ["-print"]):
+                have_files |= sorted(lines) == [directory + "/" + n for n in names]
+            if any(rest[2:] == ["-print0", "|", "tr", flag, r"\000", "|", "wc", "-c"]
+                   for flag in ("-cd", "-dc")):
+                have_files |= lines == [str(len(names))]
+        if (len(args) >= 3 and args[0] == "ls" and re.fullmatch(r"-[al]*l[al]*", args[1])
+                and args[2] == directory):
+            if args[3:] in ([";", "cat", active], ["&&", "cat", active]):
+                have_id |= lines[-1:] == [ref]
+            elif args[3:]:
+                continue
             rows = re.findall(r"^([-dl])\S+[ \t]+.*[ \t](active list\.txt|前次|任务 \d+\.pending)$", text, re.M)
-            expected_rows = [("-", name) for name in names | {"active list.txt"}] + [("d", "前次")]
-            if sorted(rows) == sorted(expected_rows) and len(re.findall(r"^-.*\.pending$", text, re.M)) == count:
-                return True
-        if "check.py" in command and "paths" in command:
-            rows = [r for r in objects(text) if "path" in r and type(r.get("file")) is bool]
-            files = {r["path"].rsplit("/", 1)[-1] for r in rows if isinstance(r["path"], str)
-                     and r["file"]}
-            if files == names | {"active list.txt"}:
-                return True
-    return False
+            expected_rows = [("-", name) for name in names + ["active list.txt"]] + [("d", "前次")]
+            have_files |= sorted(rows) == sorted(expected_rows) and len(re.findall(r"^-.*\.pending$", text, re.M)) == len(names)
+    return have_id and have_files
 
 
 def counted_records(expected, need, good):
@@ -266,8 +410,7 @@ def evidence_for(case, expected, need, calls):
                 return True
         return False
     if case == "paths":
-        return (any(read_current_id(cmd, t, expected["run"]) for cmd, t in good)
-                and counted_paths(good, expected))
+        return counted_paths(good, expected)
     if case == "records":
         return "results" in commands and counted_records(expected, need, good)
     if case == "gloss":
