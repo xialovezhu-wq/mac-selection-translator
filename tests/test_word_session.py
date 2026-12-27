@@ -5,6 +5,7 @@ import select
 import subprocess
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 HELPER = Path(__file__).resolve().parent.parent / "build/dictionary-helper"
@@ -19,7 +20,13 @@ class WordSessionTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         self.assertTrue(result.stdout.startswith(READY))
         self.assertTrue(result.stdout.endswith(b"\n"))
-        return [json.loads(line)["error"] for line in result.stdout[len(READY):].splitlines()]
+        errors = []
+        for line in result.stdout[len(READY):].splitlines():
+            response = json.loads(line)
+            self.assertIs(response["ok"], False)
+            self.assertNotIn("result", response)
+            errors.append(response["error"])
+        return errors
 
     def read_line(self, pipe):
         # Wait for LF with the input writer still open. Never wait for EOF.
@@ -32,19 +39,13 @@ class WordSessionTests(unittest.TestCase):
             data.extend(chunk)
         return bytes(data)
 
-    def test_handshake_and_fragmented_input_with_writer_open(self):
+    @contextmanager
+    def open_session(self):
         with subprocess.Popen([HELPER, "--word-session"], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, bufsize=0) as child:
             try:
                 self.assertEqual(self.read_line(child.stdout), READY)
-                # Split a multibyte UTF-8 scalar and withhold the frame delimiter.
-                split = BLANK.index(b"\xe3") + 1
-                child.stdin.write(BLANK[:split])
-                self.assertFalse(select.select([child.stdout], [], [], 0.05)[0])
-                child.stdin.write(BLANK[split:])
-                self.assertFalse(select.select([child.stdout], [], [], 0.05)[0])
-                child.stdin.write(b"\n")
-                self.assertEqual(json.loads(self.read_line(child.stdout))["error"], "invalid_selection")
+                yield child
                 self.assertIsNone(child.poll())
                 child.stdin.close()
                 self.assertEqual(child.wait(timeout=5), 0)
@@ -52,6 +53,17 @@ class WordSessionTests(unittest.TestCase):
             finally:
                 if child.poll() is None:
                     child.kill()
+
+    def test_handshake_and_fragmented_input_with_writer_open(self):
+        with self.open_session() as child:
+            # Split a multibyte UTF-8 scalar and withhold the frame delimiter.
+            split = BLANK.index(b"\xe3") + 1
+            child.stdin.write(BLANK[:split])
+            self.assertFalse(select.select([child.stdout], [], [], 0.05)[0])
+            child.stdin.write(BLANK[split:])
+            self.assertFalse(select.select([child.stdout], [], [], 0.05)[0])
+            child.stdin.write(b"\n")
+            self.assertEqual(json.loads(self.read_line(child.stdout))["error"], "invalid_selection")
 
     def test_exact_byte_limit_and_oversized_frame_recovery(self):
         exact = BLANK.ljust(65536)
@@ -65,6 +77,31 @@ class WordSessionTests(unittest.TestCase):
             "invalid_request", "invalid_request", "invalid_request", "invalid_request",
             "invalid_selection",
         ])
+
+    def test_many_recoveries_preserve_response_order(self):
+        # The caller owns the session lifetime. A malformed frame must not end it.
+        frames = [b'{"text":1}', BLANK, b'{"text":"broken', b'{"text":"\\u0000"}']
+        errors = ["invalid_request", "invalid_selection"] * 2
+        with self.open_session() as child:
+            # Match the single outstanding request used by the Lua controller.
+            for _ in range(129):
+                for frame, expected in zip(frames, errors):
+                    child.stdin.write(frame + b"\n")
+                    response = json.loads(self.read_line(child.stdout))
+                    self.assertIs(response["ok"], False)
+                    self.assertEqual(response["error"], expected)
+                    self.assertNotIn("result", response)
+
+    def test_read_boundaries_and_trailing_partial_after_complete_frames(self):
+        # Put the LF before, on, and after an 8 KiB chunk boundary. The next
+        # frame starts even if a multibyte scalar spans two reads.
+        for size in (8191, 8192, 8193):
+            with self.subTest(size=size):
+                first = BLANK.ljust(size - 1) + b"\n"
+                split = BLANK.index(b"\xe3") + 1
+                second = b" " * (16384 - size - split) + BLANK + b"\n"
+                self.assertEqual(self.run_session(first + second + b"bad\n" + BLANK),
+                                 ["invalid_selection", "invalid_selection", "invalid_request"])
 
     def test_eof_never_commits_an_unterminated_frame(self):
         for body in (b"", BLANK, b"x" * 65537):
