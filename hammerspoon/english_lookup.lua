@@ -10,8 +10,10 @@ local function readJSON(path)
 end
 
 function M.normalize(text)
-  return text:lower():gsub("’", "'"):gsub("‘", "'"):gsub("^%s+", "")
-    :gsub("%s+$", ""):gsub("%s+", " ")
+  text = text:lower():gsub("’", "'"):gsub("‘", "'"):gsub("^%s+", "")
+  -- Scan back from the end once, without retrying internal whitespace runs.
+  if text:find("^%s", -1) then text = text:match("^(.*%S)") end
+  return text:gsub("%s+", " ")
 end
 
 function M.new(directory)
