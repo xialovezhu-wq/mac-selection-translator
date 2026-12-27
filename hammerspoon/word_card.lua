@@ -587,12 +587,12 @@ local function personalSense(selected,response,c,rowSenses,lookup)
   local fa,fb=lexicalSpan(tokens,focus)
   local phraseInfo
   if fa then a,b=fa,fb end
-  if a and (not specific or focus:lower()==selected:lower()) then
+  local confirmed=specific and plainGloss(c.meaning) or nil
+  if not confirmed and a and (not specific or focus:lower()==selected:lower()) then
     local resolved,ra,rb,info=phraseAt(tokens,a,b,focus,lookup)
     if info and (not specific or (c.meaning or "")=="") then focus,a,b,phraseInfo=resolved,ra,rb,info end
   end
-  local lexical=phraseInfo or lookup(focus)
-  local confirmed=specific and plainGloss(c.meaning) or nil
+  local lexical=not confirmed and (phraseInfo or lookup(focus))
   local gloss=confirmed or (lexical and dictionaryFallback(lexical)[1] or {}).gloss or (rowSenses[1] or {}).gloss
   if not gloss then return end
   local blocks,focusIndex
