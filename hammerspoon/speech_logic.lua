@@ -44,25 +44,34 @@ function M.queue(adapter)
     active = process
     process.handle = adapter.launch(request, function(event)
       if event.requestId ~= request.requestId or not valid(request) or process.stopping then return end
+      -- Any snapshot, including the terminal one, may be the first we see.
+      local fields = {actualVoice=event.voice, requestedVoice=event.requestedVoice,
+        rate=event.rate, fallbackReason=event.fallbackReason}
       if event.event == "resolved" then
-        publish("waiting", {actualVoice=event.voice, requestedVoice=event.requestedVoice or "automatic",
-          fallbackReason=event.fallbackReason or "", rate=event.rate})
-        if event.fallbackReason and adapter.notice then adapter.notice(event.fallbackReason) end
+        publish("waiting", fields)
       elseif event.event == "started" then
-        publish("playing", {actualVoice=event.voice, rate=event.rate, startMs=event.elapsedMs,
-          fallbackReason=event.fallbackReason or ""})
-        if event.fallbackReason and adapter.notice then adapter.notice(event.fallbackReason) end
+        fields.startMs = event.elapsedMs
+        publish("playing", fields)
       elseif event.event == "finished" or event.event == "cancelled" then
-        publish("stopped", {terminal=event.event, elapsedMs=event.elapsedMs})
+        fields.terminal, fields.elapsedMs = event.event, event.elapsedMs
+        publish("stopped", fields)
         current = nil
       elseif event.event == "error" then
-        publish("error", {error=event.error or "synthesisFailed"})
+        fields.error = event.error or "synthesisFailed"
+        publish("error", fields)
         current = nil
-      end
+        return
+      else return end
+      if event.fallbackReason and adapter.notice then adapter.notice(event.fallbackReason) end
     end, function(exitCode)
       if active ~= process then return end
       active = nil
-      if valid(request) and phase ~= "stopped" and phase ~= "error" then
+      -- A failed atomic write makes even the last polled snapshot suspect.
+      if exitCode == 3 and not disposed and request.generation == generation then
+        details.terminal, details.elapsedMs = nil, nil
+        publish("error", {error="progressWriteFailed"})
+        current = nil
+      elseif valid(request) and phase ~= "stopped" and phase ~= "error" then
         publish("error", {error=exitCode == 0 and "missingCompletion" or "helperExit"})
         current = nil
       end

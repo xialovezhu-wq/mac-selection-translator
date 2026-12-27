@@ -24,11 +24,16 @@ struct SpeechHelperMain {
                 break
             }
         }
+        let progressOnly = CommandLine.arguments.contains("--progress-only")
         guard data.count <= 65536, let request = try? JSONDecoder().decode(SpeechRequest.self, from: data) else {
-            emitSpeechJSON(SpeechEvent(event: "error", requestId: "invalid", error: "invalidRequest"))
+            if !progressOnly {
+                emitSpeechJSON(SpeechEvent(event: "error", requestId: "invalid", error: "invalidRequest"))
+            }
             exit(2)
         }
-        let runtime = SpeechRun(request: request, rendering: CommandLine.arguments.contains("--render"))
+        if progressOnly && request.progressPath?.hasPrefix("/") != true { exit(3) }
+        let runtime = SpeechRun(request: request, rendering: CommandLine.arguments.contains("--render"),
+                                progressOnly: progressOnly)
         runtime.start()
         withExtendedLifetime(runtime) { RunLoop.main.run() }
     }
