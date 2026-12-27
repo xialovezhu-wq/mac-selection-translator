@@ -12,12 +12,10 @@ HELPER = ROOT / "build/SpeechHelper.app/Contents/MacOS/SpeechHelper"
 
 
 class SpeechProtocolTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.catalog = json.loads(subprocess.check_output([str(HELPER), "--catalog"], text=True, timeout=10))
-
     def render_with_open_stdin(self, language, voice=None):
-        installed = next((v for v in self.catalog if v["language"] == language and v["recommended"]), None)
+        # A previous render can change the next request's installed voices.
+        catalog = json.loads(subprocess.check_output([str(HELPER), "--catalog"], text=True, timeout=10))
+        installed = next((v for v in catalog if v["language"] == language and v["recommended"]), None)
         if not installed:
             self.skipTest("No installed reading voice for " + language)
         with tempfile.TemporaryDirectory() as directory:
@@ -53,7 +51,9 @@ class SpeechProtocolTests(unittest.TestCase):
                           (["resolved", "finished"], ["resolved", "started", "finished"]))
             first = collected[0]
             self.assertEqual(first["voice"]["language"], language)
+            self.assertEqual(first["requestedVoice"], request["voiceIdentifier"])
             if voice is None:
+                self.assertIsNone(first.get("fallbackReason"))
                 self.assertEqual(first["voice"]["identifier"], installed["identifier"])
             self.assertGreater(collected[-1]["frames"], 0)
             audio = Path(request["outputPath"])
