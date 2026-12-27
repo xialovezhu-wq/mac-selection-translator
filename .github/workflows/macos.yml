@@ -1,0 +1,42 @@
+name: macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build helpers and prepare Lua
+        shell: bash
+        run: |
+          bash scripts/build.sh &
+          build_pid=$!
+          lua_status=0
+          if ! command -v lua >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install lua || lua_status=$?
+          fi
+          wait "$build_pid"
+          exit "$lua_status"
+
+      - name: Verify signatures and run tests
+        run: |
+          for product in dictionary-helper LanguagePreparation.app SpeechHelper.app; do
+            codesign --verify --strict "build/$product"
+          done
+          lua -v
+          bash scripts/test.sh
