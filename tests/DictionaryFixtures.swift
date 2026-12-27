@@ -4,6 +4,9 @@ import CoreServices
 // Only the test build links these two Dictionary Services replacements.
 // Entries model raw publisher text. The production helper still parses every field.
 private let entries = [
+    "appendix a. notes": "Appendix A. Notes B. noun | pronunciation | ① 附注",
+    "proper": "proper noun | noun ① 专有名词",
+    "look up": "lookup | noun ① 查询表",
     "survey": "survey A. noun | pronunciation | 调查",
     "record": "record² B. noun & transitive verb | pronunciation | 记录",
     "appendix a. glossary": "Appendix A. Glossary | noun 术语表",
@@ -55,7 +58,7 @@ struct TranslationSession {
     struct Response { let targetText: String }
 
     func translate(_ text: String) async throws -> Response {
-        let translations = ["hello": "你好", "surveying": "测绘",
+        let translations = ["hello": "你好", "surveying": "测绘", "proper": "合适的", "look up": "查阅",
                             "quuxnotarealword": "音译词", "casefold": "CASEFOLD"]
         return Response(targetText: translations[text] ?? text)
     }

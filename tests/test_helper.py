@@ -101,6 +101,7 @@ class HelperTests(unittest.TestCase):
         for text, gloss, tags in [("survey", "调查", ["名词"]),
                                   ("record", "记录", ["名词", "及物动词"]),
                                   ("Appendix A. Glossary", "术语表", ["名词"]),
+                                  ("Appendix A. Notes", "附注", ["名词"]),
                                   ("proper noun", "专有名词", ["名词"])]:
             with self.subTest(heading=text):
                 entry = query(text, helper)
@@ -112,6 +113,9 @@ class HelperTests(unittest.TestCase):
                 self.assertEqual(entry["partOfSpeechSource"], "dictionary")
         # A range covering only "survey" must not masquerade as an inflection.
         self.check_translation(query("surveying", helper), kind="word", unknown=True)
+        for text, kind in [("proper", "word"), ("look up", "sentence")]:
+            with self.subTest(inexact_heading=text):
+                self.check_translation(query(text, helper), kind=kind)
 
     def check_translation(self, result, *, kind, unknown=False):
         self.assertNotIn("lookupTerm", result)
