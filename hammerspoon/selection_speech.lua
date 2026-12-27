@@ -75,18 +75,27 @@ function M.new(options)
 
   local function launch(request,onEvent,onExit)
     local seen,pollTimer={},nil
-    local function consume(line)
-      local ok,event=pcall(hs.json.decode,line)
-      if ok and type(event)=="table" then
-        local key=tostring(event.requestId)..":"..tostring(event.event)
-        if not seen[key] then seen[key]=true;onEvent(event) end
+    local function consume(event)
+      if type(event)=="table" and event.requestId==request.requestId
+        and type(event.event)=="string" and not seen[event.event] then
+        if seen.started and event.event=="resolved" then return end
+        seen[event.event]=true
+        onEvent(event)
       end
     end
+    local function readProgress() consume(readJSON(progressPath)) end
     local task=hs.task.new(helper,function(code,stdout)
       if pollTimer then pollTimer:stop();pollTimer=nil end
-      for line in (stdout or ""):gmatch("[^\n]+") do consume(line) end
+      if code==3 then onExit(code);return end
+      -- Older helpers still write JSON lines. A short request can also
+      -- finish between polls, leaving its last snapshot as the only receipt.
+      for line in (stdout or ""):gmatch("[^\n]+") do
+        local ok,event=pcall(hs.json.decode,line)
+        if ok then consume(event) end
+      end
+      readProgress()
       onExit(code)
-    end,{"--speak"})
+    end,{"--speak","--progress-only"})
     if not task then return nil end
     -- Text is one JSON field on stdin. No shell, text normalization, or file cache.
     task:setInput(hs.json.encode({requestId=request.requestId,text=request.text,
@@ -95,10 +104,7 @@ function M.new(options)
     if not task:start() then return nil end
     -- Use the stable one-shot hs.task path. Poll a single metadata snapshot only
     -- while this process is active; do not stream audio or persist query text.
-    pollTimer=hs.timer.doEvery(.04,function()
-      local event=readJSON(progressPath)
-      if event and event.requestId==request.requestId then consume(hs.json.encode(event)) end
-    end)
+    pollTimer=hs.timer.doEvery(.04,readProgress)
     return task
   end
 
