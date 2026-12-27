@@ -22,8 +22,7 @@ local function readJSON(path, decode)
   return ok and data or nil
 end
 
--- Only the oversized fallback needs a content check. A watcher can miss an
--- in-place edit whose size and timestamps have not changed.
+-- A watcher can miss an in-place edit whose size and timestamps have not changed.
 local function withFile(path, read, ...)
   local file = io.open(path, "rb")
   if not file then return end
@@ -129,24 +128,59 @@ end
 
 function M.new(directory)
   local indexPath = directory .. "/english-index.json"
+  local initialOutput = hs.fs.attributes(indexPath)
   local config = readJSON(directory .. "/english-source.json")
   local index, watcher, task, pending, dirty = readJSON(indexPath, decodeIndex), nil, nil, {}, false
   local stopped = false
   local oversized, sourceRevision = nil, 0
   local obj = {}
+  local sourceVersion, verifiedOutput
+
+  -- Only hash on admission and relevant notifications. A failed read is not
+  -- proof of a changed source and must not start an automatic retry loop.
+  local function sameContent(source, output)
+    local digest = withFile(config.source, sourceDigest, source.size)
+    if not digest then return nil end
+    return digest == index.sourceSha256 and sameVersion(source, hs.fs.attributes(config.source))
+      and sameVersion(output, hs.fs.attributes(indexPath))
+  end
+
+  local function admit(source, output, changed)
+    sourceVersion, verifiedOutput = nil, nil
+    if type(index) ~= "table" or index.schemaVersion ~= 1 or type(index.entries) ~= "table"
+        or index.source ~= config.source or not source or sourceTooLarge(source)
+        or type(source.modification) ~= "number" or type(source.size) ~= "number"
+        or (source.mode and source.mode ~= "file") then return false end
+    if index.sourceSize ~= source.size or index.sourceMtime ~= math.floor(source.modification) then
+      return false, true
+    end
+    local digest = index.sourceSha256
+    if digest ~= nil and (type(digest) ~= "string" or #digest ~= 64 or not digest:match("^[0-9a-f]+$")) then
+      return false
+    end
+    if digest and hs.hash and hs.hash.new then
+      local matches = sameContent(source, output)
+      if not matches then return false, matches == false end
+      if complete(source) and complete(output) then verifiedOutput = output end
+    elseif changed then
+      -- Legacy indexes and hosts without SHA-256 cannot prove equivalence.
+      return false, true
+    end
+    sourceVersion = source
+    return true
+  end
+
   local function fresh()
     if dirty or not config or not index then return false end
     local a = hs.fs.attributes(config.source)
     if sourceTooLarge(a) then index = nil; return false end
-    return a and index.source == config.source and index.sourceSize == a.size
-      and index.sourceMtime == math.floor(a.modification)
+    return sameVersion(sourceVersion, a) and index.sourceSize == a.size
   end
   local function notify()
     local callbacks = pending; pending = {}
     for _,fn in ipairs(callbacks) do fn() end
   end
-  function obj.refresh(callback)
-    if callback then pending[#pending+1] = callback end
+  local function build(retried)
     if task then return end
     if not config or stopped then notify(); return end
     dirty, oversized = true, nil
@@ -156,9 +190,10 @@ function M.new(directory)
       notify()
       return
     end
-    task = hs.task.new(config.python, function(code)
+    local request
+    request = hs.task.new(config.python, function(code)
+      if stopped or task ~= request then return end
       task = nil
-      if stopped then return end
       local current = code == 0 and hs.fs.attributes(config.source)
       local output = code == 0 and hs.fs.attributes(indexPath)
       if sourceTooLarge(current) then
@@ -174,13 +209,25 @@ function M.new(directory)
       else
         index = code == 0 and readJSON(indexPath, decodeIndex) or nil
       end
+      -- An edit during a read may also have made the builder itself fail.
+      local retry = code ~= 0 and revision ~= sourceRevision
+      if index then
+        local valid, stale = admit(current, output, revision ~= sourceRevision or not sameVersion(before, current))
+        if not valid then index, retry = nil, stale end
+      end
+      if retry and not retried then return build(true) end
       dirty = false
       notify()
     end, {directory .. "/build_english_index.py", "--source", config.source, "--output", indexPath})
-    if not task or not task:start() then
+    task = request
+    if not request or (not request:start() and task == request) then
       task, index, dirty = nil, nil, false
       notify()
     end
+  end
+  function obj.refresh(callback)
+    if callback then pending[#pending+1] = callback end
+    build(false)
   end
   function obj.ensureFresh(callback)
     if not config or stopped then callback(); return end
@@ -211,16 +258,29 @@ function M.new(directory)
   end
   if config and hs.fs.attributes(config.source) then
     local folder = config.source:match("^(.*)/[^/]+$")
-    watcher = hs.pathwatcher.new(folder, function(paths)
-      for _,path in ipairs(paths) do
-        if path == config.source then
-          sourceRevision = sourceRevision + 1
-          obj.refresh()
-          break
+    watcher = hs.pathwatcher.new(folder, function(paths, flags)
+      if stopped then return end
+      local relevant = false
+      for _,path in ipairs(paths) do if path == config.source then relevant = true; break end end
+      for _,flag in ipairs(flags or {}) do
+        if flag.mustScanSubDirs or flag.userDropped or flag.kernelDropped or flag.eventIdsWrapped
+            or flag.rootChanged or flag.mount or flag.unmount then relevant = true; break end
+      end
+      if not relevant then return end
+      sourceRevision = sourceRevision + 1
+      if index and not dirty and verifiedOutput and sameVersion(verifiedOutput, hs.fs.attributes(indexPath)) then
+        local source = hs.fs.attributes(config.source)
+        if complete(source) and source.size == index.sourceSize and sameContent(source, verifiedOutput) then
+          sourceVersion = source
+          return
         end
       end
+      obj.refresh()
     end):start()
-    if not fresh() then obj.refresh() end
+    if not admit(hs.fs.attributes(config.source), initialOutput) then
+      index = nil
+      obj.refresh()
+    end
   end
   return obj
 end
