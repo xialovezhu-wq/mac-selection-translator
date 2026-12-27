@@ -10,7 +10,7 @@ end
 
 local function sameVersion(a, b)
   return a and b and a.size == b.size and a.modification == b.modification
-    and a.change == b.change and a.dev == b.dev and a.ino == b.ino
+    and a.change == b.change and a.dev == b.dev and a.ino == b.ino and a.mode == b.mode
 end
 
 local function readJSON(path)
@@ -20,6 +20,58 @@ local function readJSON(path)
   if not raw or #raw > maxBytes then return nil end
   local ok, data = pcall(hs.json.decode, raw)
   return ok and data or nil
+end
+
+-- Only the oversized fallback needs a content check. A watcher can miss an
+-- in-place edit whose size and timestamps have not changed.
+local function withFile(path, read, ...)
+  local file = io.open(path, "rb")
+  if not file then return end
+  local ok, value = pcall(read, file, ...)
+  if file:close() and ok then return value end
+end
+
+local function indexDigest(file, path, source)
+  -- Only accept the compact v1 header emitted by build_english_index.py.
+  local prefix = file:read(4096)
+  if not prefix or #prefix ~= 4096 then return end
+  local marker = prefix:match('^{"schemaVersion":1,"source":".-","sourceMtime":%-?%d+,'
+    .. '"sourceSize":%d+,"sourceSha256":"[0-9a-f]+","rows":%d+,"keys":%d+(),"entries":{')
+  if not marker then return end
+  local header = hs.json.decode(prefix:sub(1, marker - 1) .. "}")
+  local digest = header.sourceSha256
+  if header.schemaVersion == 1 and header.source == path and header.sourceSize == source.size
+      and header.sourceMtime == math.floor(source.modification)
+      and type(header.rows) == "number" and type(header.keys) == "number"
+      and header.rows >= header.keys and header.keys > 0
+      and type(digest) == "string" and #digest == 64 and digest:match("^[0-9a-f]+$") then
+    return digest
+  end
+end
+
+local function sourceDigest(file, remaining, checkTime)
+  if remaining < 0 or remaining > maxSourceBytes or remaining % 1 ~= 0 then return end
+  -- Do not keep reading a slow source on the event loop just to skip a
+  -- background build. This check between chunks cannot interrupt a single I/O.
+  local clock = checkTime and hs.timer and hs.timer.absoluteTime
+  local deadline = clock and clock() + 16000000
+  local hash = hs.hash.new("SHA256")
+  while remaining > 0 do
+    local n = math.min(remaining, 256 * 1024)
+    local chunk = file:read(n)
+    if not chunk or #chunk ~= n or not hash:append(chunk) then return end
+    if clock and clock() >= deadline then return end
+    remaining = remaining - n
+  end
+  local extra, err = file:read(1)
+  if extra or err then return end
+  return hash:finish():value():lower()
+end
+
+local function complete(a)
+  return a and type(a.size) == "number" and type(a.modification) == "number"
+    and type(a.change) == "number" and type(a.dev) == "number" and type(a.ino) == "number"
+    and (not a.mode or a.mode == "file")
 end
 
 function M.normalize(text)
@@ -63,11 +115,13 @@ function M.new(directory)
       local output = code == 0 and hs.fs.attributes(indexPath)
       if sourceTooLarge(current) then
         index = nil
-      elseif output and output.size > maxBytes then
+      elseif output and type(output.size) == "number" and output.size > maxBytes then
         -- Rebuilding unchanged inputs cannot make this index fit the read budget.
         index = nil
-        if revision == sourceRevision and sameVersion(before, current) then
-          oversized = {source = before, output = output}
+        if revision == sourceRevision and sameVersion(before, current)
+            and complete(before) and complete(output) then
+          local digest = withFile(indexPath, indexDigest, config.source, before)
+          if digest then oversized = {source = before, output = output, digest = digest} end
         end
       else
         index = code == 0 and readJSON(indexPath) or nil
@@ -84,6 +138,10 @@ function M.new(directory)
     if not config or stopped then callback(); return end
     if fresh() then callback(); return end
     if oversized and sameVersion(oversized.source, hs.fs.attributes(config.source))
+        and sameVersion(oversized.output, hs.fs.attributes(indexPath))
+        and withFile(indexPath, indexDigest, config.source, oversized.source) == oversized.digest
+        and withFile(config.source, sourceDigest, oversized.source.size, true) == oversized.digest
+        and sameVersion(oversized.source, hs.fs.attributes(config.source))
         and sameVersion(oversized.output, hs.fs.attributes(indexPath)) then
       callback(); return
     end

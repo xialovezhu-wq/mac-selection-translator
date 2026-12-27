@@ -25,18 +25,57 @@ local hs = {
     end}
   end},
 }
+-- A deterministic hash double distinguishes equal-length content without real I/O.
+local digest = string.rep("a", 64)
+local header = '{"schemaVersion":1,"source":"' .. csv .. '","sourceMtime":7,"sourceSize":123,'
+  .. '"sourceSha256":"' .. digest .. '","rows":1,"keys":1'
+local prefix = (header .. ',"entries":{' .. string.rep("x", 4096)):sub(1, 4096)
+local decode = hs.json.decode
+hs.json.decode = function(value)
+  if value == header .. "}" then
+    return {schemaVersion=1, source=csv, sourceSize=123, sourceMtime=7,
+      sourceSha256=digest, rows=1, keys=1}
+  end
+  return decode(value)
+end
+local original = string.rep("a", 123)
+raw[csv] = original
+local failHash, readError, openFiles = false, false, 0
+hs.hash = {new = function(algorithm)
+  assert(algorithm == "SHA256")
+  local bytes = ""
+  return {
+    append = function(self, s)
+      if failHash then return nil, "failure" end
+      bytes = bytes .. s
+      return self
+    end,
+    finish = function(self) return self end,
+    value = function() return bytes == original and digest or string.rep("b", 64) end,
+  }
+end}
 local ioMock = {open = function(path)
   if not raw[path] then return nil end
-  return {read = function(_, n) assert(n == limit + 1); return raw[path] end,
-    close = function() end}
+  local pos = 1
+  openFiles = openFiles + 1
+  return {read = function(_, n)
+    assert(n == limit + 1 or n <= 256 * 1024)
+    if path == csv and readError then error("synthetic read failure") end
+    if pos > #raw[path] then return nil end
+    local bytes = raw[path]:sub(pos, pos + n - 1)
+    pos = pos + #bytes
+    return bytes
+  end, close = function() openFiles = openFiles - 1; return true end}
 end}
+attrs[csv].dev, attrs[csv].change = 1, 7
 local env = setmetatable({hs = hs, io = ioMock}, {__index = _G})
 local module = assert(loadfile(root .. "/hammerspoon/english_lookup.lua", "t", env))()
 local lookup = module.new("/mock")
 local function done() callbacks = callbacks + 1 end
 local function ensure() lookup.ensureFresh(done) end
 local function large()
-  attrs[output] = {size = limit + 1, modification = 9, ino = 2}
+  raw[output] = prefix
+  attrs[output] = {size = limit + 1, modification = 9, ino = 2, dev = 1, change = 9}
   finish(0)
   assert(not lookup.status().ready and not lookup.status().refreshing and not lookup.lookup("test"))
 end
@@ -54,11 +93,11 @@ large(); ensure()
 assert(starts == 3)
 large(); changed({csv})
 assert(starts == 4)
-attrs[csv] = {size = 123, modification = 7, ino = 3}
+attrs[csv] = {size = 123, modification = 7, ino = 3, dev = 1, change = 7}
 large(); ensure() -- Replaced during build.
 assert(starts == 5)
 large()
-attrs[csv] = {size = 123, modification = 7, ino = 4}
+attrs[csv] = {size = 123, modification = 7, ino = 4, dev = 1, change = 7}
 ensure() -- Replaced after build.
 assert(starts == 6)
 large()
@@ -124,4 +163,43 @@ attrs[csv] = {size = 123, modification = 7}
 indexedSize = 123
 ensure(); finish(0)
 assert(lookup.status().ready and lookup.lookup("test") == "hit")
+
+attrs[csv] = {size = 123, modification = 7, ino = 4, dev = 1, change = 7}
+-- Exercise missing evidence and same-stat changes. Each must retry and drain both clients.
+local function retryWith(change)
+  lookup.refresh()
+  large()
+  change()
+  local attempts, replies = starts, 0
+  local function reply() replies = replies + 1 end
+  lookup.ensureFresh(reply); lookup.ensureFresh(reply)
+  assert(starts == attempts + 1 and replies == 0 and openFiles == 0)
+  raw[csv], raw[output], failHash, readError = original, "good", false, false
+  attrs[output] = {size = 4, modification = 10}
+  finish(0)
+  assert(replies == 2 and lookup.lookup("test") == "hit" and openFiles == 0)
+end
+retryWith(function() raw[csv] = string.rep("b", 123) end)
+retryWith(function() raw[csv] = original:sub(2) end)
+retryWith(function() raw[csv] = original .. "x" end)
+retryWith(function() raw[csv] = nil end)
+retryWith(function() raw[output] = prefix:gsub("sourceSha256", "sourceMissing") end)
+retryWith(function() raw[output] = prefix:sub(1, 100) end)
+retryWith(function() readError = true end)
+retryWith(function() failHash = true end)
+-- A slow read must yield to the asynchronous builder, even with a matching digest.
+local now = 0
+hs.timer = {absoluteTime = function() now = now + 17000000; return now end}
+retryWith(function() end)
+hs.timer = nil
+lookup.refresh()
+attrs[output], raw[output] = {}, "broken"
+finish(0)
+assert(not lookup.status().ready and not lookup.status().refreshing)
+local attempts = starts
+ensure()
+assert(starts == attempts + 1)
+finish(1)
+assert(openFiles == 0)
+print("Oversized index evidence tests passed")
 print("English index refresh tests passed")
