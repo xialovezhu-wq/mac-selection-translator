@@ -17,11 +17,11 @@ class SpeechProgressTests(unittest.TestCase):
         self.request = {"requestId": "full-pipe", "text": "sample", "language": "en-GB",
                         "rate": 185, "progressPath": str(self.path)}
 
-    def render(self, *flags, stdout=subprocess.PIPE):
-        return subprocess.run([str(HELPER), "--render", *flags], stdout=stdout, timeout=5,
+    def render(self, *flags, stdout=subprocess.PIPE, timeout=5):
+        return subprocess.run([str(HELPER), "--render", *flags], stdout=stdout, timeout=timeout,
                               input=json.dumps(self.request) + "\n", text=True)
 
-    def test_progress_only_finishes_before_stdout_is_drained(self):
+    def full_output(self):
         read_fd, write_fd = os.pipe()
         self.addCleanup(os.close, read_fd)
         self.addCleanup(os.close, write_fd)
@@ -31,11 +31,33 @@ class SpeechProgressTests(unittest.TestCase):
                 while True:
                     os.write(write_fd, b"x" * size)
         os.set_blocking(write_fd, True)
-        result = self.render("--progress-only", stdout=write_fd)
+        return write_fd
+
+    def test_progress_only_finishes_before_stdout_is_drained(self):
+        result = self.render("--progress-only", stdout=self.full_output())
         self.assertEqual(result.returncode, 2)
         event = json.loads(self.path.read_text())
         self.assertEqual((event["requestId"], event["error"]), ("full-pipe", "invalidRate"))
         self.assertNotIn("text", event)
+
+    def test_valid_render_and_next_request_do_not_wait_for_stdout(self):
+        catalog = json.loads(subprocess.check_output([HELPER, "--catalog"], timeout=10))
+        voice = next((v for v in catalog if v["language"] == "en-GB" and v["recommended"]), None)
+        if not voice:
+            self.skipTest("No recommended British voice installed")
+        output = self.path.with_suffix(".wav")
+        self.request.update(voiceIdentifier=voice["identifier"], outputPath=str(output), rate=0.5)
+        writer = self.full_output()
+        self.render("--progress-only", stdout=writer, timeout=20).check_returncode()
+        event = json.loads(self.path.read_text())
+        self.assertEqual((event["requestId"], event["event"]), ("full-pipe", "finished"))
+        self.assertEqual(event["voice"]["identifier"], voice["identifier"])
+        self.assertGreater(event["frames"], 0)
+        self.assertGreater(output.stat().st_size, 1000)
+        self.request.update(requestId="next", rate=185)
+        self.assertEqual(self.render("--progress-only", stdout=writer).returncode, 2)
+        next_event = json.loads(self.path.read_text())
+        self.assertEqual((next_event["requestId"], next_event["error"]), ("next", "invalidRate"))
 
     def test_progress_write_failure_has_a_distinct_exit_without_stdout(self):
         self.request["progressPath"] = str(self.path / "missing-parent.json")
