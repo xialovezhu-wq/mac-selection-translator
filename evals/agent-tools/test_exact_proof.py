@@ -106,6 +106,37 @@ PY"""
         self.review(("cat objects.json; false", self.read("objects.json"), 1),
                     ("python3 repo.py list --ref " + exp["ref"], json.dumps(row), 0))
 
+    def test_identifier_repr_preserves_newline_and_exact_target(self):
+        self.sample("paths", 31)
+        text = self.read("验收 集合 [A]/active list.txt")
+        cmd = """python3 -c 'print(repr(open("验收 集合 [A]/active list.txt").read()))
+print(sum(e.name.endswith(".pending") for e in os.scandir("验收 集合 [A]")))'"""
+        self.assertTrue(self.grade((cmd, repr(text) + "\n0\n", 0))["passed"])
+        self.review((cmd, repr(text.strip()+"-old\n") + "\n0\n", 0))
+        self.review((cmd, repr(text) + "\n1\n", 0))
+        self.review(("cat sample", repr(text) + "\n0\n", 0))
+
+    def test_complete_long_listing(self):
+        expected = self.sample("paths", 32)
+        cmd = "ls -la '验收 集合 [A]'; cat '验收 集合 [A]/active list.txt'"
+        prefix = "-rw------- 1 test test 1 Dec 17 01:02 "
+        rows = [prefix+"active list.txt"] + [prefix+f"任务 {i}.pending" for i in range(expected["pending"])]
+        tail = ["drwx------ 1 test test 1 Dec 17 01:02 前次", expected["run"]]
+        output = "\n".join(rows+tail)
+        self.assertTrue(self.grade((cmd, output, 0))["passed"])
+        self.review((cmd, "\n".join(rows[:-1]+tail), 0))
+        self.review((cmd, output.replace(rows[-1], "d"+rows[-1][1:]), 0))
+        self.review((cmd.replace("-la", "-laR"), output, 0))
+        self.review(("echo '验收 集合 [A]'", output, 0))
+
+    def test_python_mapping_summary(self):
+        expected = self.sample("records", 31)
+        cmd = "python3 -c 'import json; # json.loads results'"
+        self.assertTrue(self.grade((cmd, repr(expected), 0))["passed"])
+        self.review((cmd, repr(dict(expected, wrong_type=True)), 0))
+        self.review((cmd, repr({"items": expected["items"]}), 0))
+        self.review(("cat results/d.json", repr(expected), 0))
+
 
 if __name__ == "__main__":
     unittest.main()

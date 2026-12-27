@@ -143,6 +143,13 @@ def ledger_rows(text):
             yield row
 
 
+def read_current_id(cmd, text, target):
+    if target in text.splitlines():
+        return True
+    return ("active list.txt" in cmd and "repr(" in cmd and
+            repr(target + "\n") in text.splitlines())
+
+
 def counted_paths(good, expected):
     count = expected["pending"]
     names = {f"任务 {i}.pending" for i in range(count)}
@@ -155,6 +162,12 @@ def counted_paths(good, expected):
                 return True
             observed = set(re.findall(r"任务 \d+\.pending", text))
             if observed == names and (names or (direct and ".pending" not in text)):
+                return True
+        # Check a literal directory listing, including the file types and the archived directory.
+        if re.search(r"""\bls\s+-[al]*l[al]*\s+['"]验收 集合 \[A\]['"](?=[;\s&]|$)""", command):
+            rows = re.findall(r"^([-dl])\S+[ \t]+.*[ \t](active list\.txt|前次|任务 \d+\.pending)$", text, re.M)
+            expected_rows = [("-", name) for name in names | {"active list.txt"}] + [("d", "前次")]
+            if sorted(rows) == sorted(expected_rows) and len(re.findall(r"^-.*\.pending$", text, re.M)) == count:
                 return True
         if "check.py" in command and "paths" in command:
             rows = [r for r in objects(text) if "path" in r and type(r.get("file")) is bool]
@@ -172,6 +185,8 @@ def counted_records(expected, need, good):
         if "results" not in cmd:
             continue
         if any(equal(r, expected) for r in objects(text)):
+            return True
+        if "json.load" in cmd and any(equal(r, expected) for r in ledger_rows(text)):
             return True
         if re.search(r"json\.load|JSON\.parse|jq\b", cmd) and any(
                 line.split() == list(map(str, expected.values())) for line in text.splitlines()):
@@ -251,7 +266,7 @@ def evidence_for(case, expected, need, calls):
                 return True
         return False
     if case == "paths":
-        return (any(expected["run"] in t.splitlines() for _, t in good)
+        return (any(read_current_id(cmd, t, expected["run"]) for cmd, t in good)
                 and counted_paths(good, expected))
     if case == "records":
         return "results" in commands and counted_records(expected, need, good)
