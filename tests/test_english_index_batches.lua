@@ -68,6 +68,7 @@ assert(index.lookup("word41") and #calls > 2 and calls[#calls] < #large)
 local function fallback(text, failAt)
   local obj = open(text, failAt)
   assert(obj.status().ready and obj.lookup("word41") and calls[#calls] == #text)
+  return obj
 end
 fallback(large, 3)
 fallback((large:gsub('"keys":41', '"keys":42')))
@@ -75,6 +76,28 @@ fallback((large:gsub('"word2":', '"word1":')))
 fallback((large:gsub('"word19":', '"word1":')))
 fallback((large:gsub('"entries":', '"entries": ')))
 fallback((large:gsub('A synthetic line%.', 'A synthetic line }],', 1)))
+
+-- A literal delimiter in the last key used to force a full parse after
+-- many successful groups. It must be identified before the first decode.
+local ambiguous = large:gsub('"word41":%[{"id":"new"', '"word41":[{"id":"end }],"', 1)
+index = fallback(ambiguous)
+assert(#calls == 1 and index.lookup("word41")[1].id == "end }],")
+assert(fallback((large:gsub('"keys":41', '"keys":40'))).status().ready and #calls == 1)
+
+-- A large multi-sense key alone must not disable batching or lose records.
+local extra = {}
+for i = 1, 12 do
+  extra[i] = '{"id":"' .. i .. '","meaning":"' .. string.rep("x", 100000) .. '"}'
+end
+local mixed = large:gsub('"word41":%[', '"word41":[' .. table.concat(extra, ",") .. ',', 1)
+index = open(mixed)
+local values = index.lookup("word41")
+assert(index.status().ready and #calls > 2 and math.max(table.unpack(calls)) < #mixed)
+assert(#values == 13 and #values[1].meaning == 100000 and values[13].id == "new")
+
+local badHeader = large:gsub('"rows":42', '"rows":oops', 1)
+index = open(badHeader)
+assert(not index.status().ready and not index.lookup("word1") and calls[#calls] == #badHeader)
 local broken = large:gsub('"word24":', '"word24":!', 1)
 index = open(broken)
 assert(not index.status().ready and not index.lookup("word1") and calls[#calls] == #broken)
