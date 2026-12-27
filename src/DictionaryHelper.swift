@@ -155,8 +155,26 @@ func dictionaryDefinition(_ text: String) -> DictionaryEntry? {
 
 @main
 struct DictionaryHelper {
+    private static func readRequest() -> Request? {
+        let args = CommandLine.arguments
+        let limit = 65_536
+        let input: Data
+        if args.contains("--input-bytes") {
+            guard args.count == 3, args[1] == "--input-bytes",
+                  let length = Int(args[2]), (1...limit).contains(length) else { return nil }
+            // A duplicate writer can keep stdin open after the whole frame arrived.
+            input = FileHandle.standardInput.readData(ofLength: length)
+            guard input.count == length else { return nil }
+        } else {
+            // Legacy callers delimit the request with EOF, including multiline JSON.
+            input = FileHandle.standardInput.readData(ofLength: limit + 1)
+            guard input.count <= limit else { return nil }
+        }
+        return try? JSONDecoder().decode(Request.self, from: input)
+    }
+
     static func main() async {
-        if CommandLine.arguments.contains("--health") {
+        if CommandLine.arguments.contains("--health") && !CommandLine.arguments.contains("--input-bytes") {
             var status = "requires_macos_26"
             if #available(macOS 26.0, *) {
                 let availability = await LanguageAvailability().status(
@@ -172,9 +190,7 @@ struct DictionaryHelper {
         }
 
         let start = DispatchTime.now().uptimeNanoseconds
-        let input = FileHandle.standardInput.readData(ofLength: 65537)
-        guard input.count <= 65536,
-              let request = try? JSONDecoder().decode(Request.self, from: input) else {
+        guard let request = readRequest() else {
             emit(Response(ok: false, error: "invalid_request", message: "输入格式无效。"))
             return
         }

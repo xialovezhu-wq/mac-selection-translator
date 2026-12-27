@@ -208,6 +208,13 @@ local function renderResponse(selection, response, start, captureMs, ticket, mou
   end)
 end
 
+local function startDictionaryTask(request, callback)
+  local input = hs.json.encode(request)
+  if not input then return nil end
+  local task = hs.task.new(helper, callback, {"--input-bytes", tostring(#input)})
+  return task and task:setInput(input):start()
+end
+
 local function translateOffline(selection, start, captureMs, ticket, mouse)
   local cacheKey = (selection.forceSentence and "sentence\0" or "lookup\0") .. selection.text
   local cached = cache.get(cacheKey, now())
@@ -218,8 +225,8 @@ local function translateOffline(selection, start, captureMs, ticket, mouse)
   loadingTimer = hs.timer.doAfter(0.08, function()
     if ticket == generation then show(selection.text, "正在查询本地词典…", "本地查询", mouse) end
   end)
-  local task
-  task = hs.task.new(helper, function(code, stdout)
+  local request = {text = selection.text, forceSentence = selection.forceSentence}
+  local task = startDictionaryTask(request, function(code, stdout)
     if ticket ~= generation then return end
     helperTask = nil; stopTimer(timeoutTimer); stopTimer(loadingTimer)
     timeoutTimer, loadingTimer = nil, nil
@@ -238,7 +245,6 @@ local function translateOffline(selection, start, captureMs, ticket, mouse)
     stopTimer(loadingTimer); show("划词助手", "本地词典程序无法启动。", "本地提示"); return false
   end
   helperTask = task
-  task:setInput(hs.json.encode({text = selection.text, forceSentence = selection.forceSentence})):start()
   timeoutTimer = hs.timer.doAfter(15, function()
     if ticket ~= generation then return end
     cancelRequest()
@@ -397,8 +403,7 @@ function M.start(options)
   personal = englishLookup.new(hs.configdir .. "/mac-selection-translator")
   running = true
   -- Warm framework pages using synthetic text; no speech and no user selection.
-  warmTask = hs.task.new(helper, function() warmTask = nil end)
-  if warmTask then warmTask:setInput(hs.json.encode({text = "hello"})):start() end
+  warmTask = startDictionaryTask({text = "hello"}, function() warmTask = nil end)
   return true
 end
 
