@@ -27,28 +27,36 @@ end
 -- slower. Batch only the compact v1 format emitted by build_english_index.py.
 -- A delimiter is a candidate, never a parser: the native decoder must accept
 -- every whole batch, and every boundary must agree with the unique key count.
+local batchKeys = 8
 local function decodeBatches(raw)
   if #raw < 4096 or raw:sub(-4) ~= "}]}}" then return end
   local _, header, keys = raw:find(',"keys":(%d+),"entries":{')
-  if not header or tonumber(keys) < 32 then return end
-  local index = hs.json.decode(raw:sub(1, header) .. "}}")
-  if index.schemaVersion ~= 1 or index.keys ~= tonumber(keys) then return end
-  local first, cursor, count = header + 1, header + 1, 0
-  local entries = {}
-  for n = 1, index.keys do
+  keys = tonumber(keys)
+  if not header or keys < 32 then return end
+
+  -- A field ending in }], looks like a key boundary. Check the total before
+  -- copying slices so a late stray marker cannot cause two full conversions.
+  local ends, cursor = {}, header + 1
+  for n = 1, keys do
     local boundary = raw:find('}],"', cursor, true)
-    if (boundary == nil) ~= (n == index.keys) then return end
-    if n % 8 == 0 or not boundary then
-      local last = boundary and boundary + 1 or #raw - 2
-      local group = hs.json.decode("{" .. raw:sub(first, last) .. "}")
-      for key, matches in pairs(group) do
-        if entries[key] or type(matches) ~= "table" or not matches[1] then return end
-        entries[key], count = matches, count + 1
-      end
-      if count ~= n then return end
-      first = last + 2
+    if (boundary == nil) ~= (n == keys) then return end
+    if n % batchKeys == 0 or not boundary then
+      ends[#ends+1] = boundary and boundary + 1 or #raw - 2
     end
     cursor = boundary and boundary + 3 or #raw
+  end
+
+  local index = hs.json.decode(raw:sub(1, header) .. "}}")
+  if index.schemaVersion ~= 1 or index.keys ~= keys then return end
+  local entries, first, count = {}, header + 1, 0
+  for i, last in ipairs(ends) do
+    local group = hs.json.decode("{" .. raw:sub(first, last) .. "}")
+    for key, matches in pairs(group) do
+      if entries[key] or type(matches) ~= "table" or not matches[1] then return end
+      entries[key], count = matches, count + 1
+    end
+    if count ~= math.min(i * batchKeys, keys) then return end
+    first = last + 2
   end
   index.entries = entries
   return index
