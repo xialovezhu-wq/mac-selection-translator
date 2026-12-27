@@ -38,11 +38,11 @@ def main():
     parser.add_argument("paths", nargs="+")
     match = parser.add_mutually_exclusive_group()
     match.add_argument("--id")
-    match.add_argument("--id-file", help="Read and echo the active identifier before filtering JSONL events")
+    match.add_argument("--id-file", help="Read the current identifier before listing paths or filtering JSONL events")
     args = parser.parse_args()
     if args.id_file is not None:
-        if args.mode != "events" or not Path(args.id_file).is_file():
-            parser.error("--id-file requires one identifier file and events mode")
+        if args.mode not in ("events", "paths") or not Path(args.id_file).is_file():
+            parser.error("--id-file requires a file in events or paths mode")
         args.id = next(files([args.id_file])).read_text().strip()
         if not args.id or len(args.id.splitlines()) != 1:
             parser.error("Expected one nonempty identifier")

@@ -92,6 +92,9 @@ def trial(out, model, version, timeout, job, diagnostics=False):
                "-C",str(root),"-s","read-only","-m",model,"-c",'forced_login_method="chatgpt"',
                "-c",'model_reasoning_effort="low"',"-c","project_doc_max_bytes=98304",
                "-c","developer_instructions="+json.dumps(dev, ensure_ascii=False),"--json",prompt]
+        schema = "stream.schema.json" if (profile, case) == ("tools", "stream") else None
+        if schema:
+            cmd[-1:-1] = ["--output-schema", str(cfg/schema)]
         started = datetime.datetime.now(datetime.timezone.utc).isoformat()
         t = time.monotonic()
         p = subprocess.Popen(cmd,cwd=root,env=env(),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
@@ -118,6 +121,7 @@ def trial(out, model, version, timeout, job, diagnostics=False):
                 continue
         valid, errors, usage = status(events, p.returncode, timed_out)
         result = dict(case=case, seed=seed, profile=profile, profile_sha=digest.hexdigest(),
+                      output_schema=schema,
                       cli=version, model_requested=model, auth="ChatGPT", started=started,
                       seconds=round(wall,3), exit=p.returncode, timeout=timed_out, valid=valid,
                       errors=errors, usage=usage, **evaluate(events,expected,required,case))
@@ -151,6 +155,8 @@ def main():
         ap.error("Timeout must be at least 10 seconds.")
     for profile in args.profiles:
         files=["AGENTS.md","SKILL.md","developer.txt"]+(["check.py"] if profile=="tools" else [])
+        if profile == "tools" and "stream" in args.cases:
+            files.append("stream.schema.json")
         if not all((HERE/"profiles"/profile/f).is_file() for f in files):
             ap.error("Incomplete profile: " + profile)
     if out.exists():
