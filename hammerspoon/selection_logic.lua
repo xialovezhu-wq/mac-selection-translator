@@ -2,7 +2,9 @@ local M = {}
 
 function M.trim(text)
   if type(text) ~= "string" then return nil end
-  text = text:gsub("^%s+", ""):gsub("%s+$", "")
+  text = text:gsub("^%s+", "")
+  -- Scan back from the end once, without retrying internal whitespace runs.
+  if text:find("^%s", -1) then text = text:match("^(.*%S)") end
   if text == "" or text:find("%z") then return nil end
   local count = utf8.len(text)
   if not count or count > 2048 then return nil end

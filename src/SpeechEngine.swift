@@ -127,6 +127,7 @@ final class SpeechRun: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private let request: SpeechRequest
     private let rendering: Bool
+    private let progressOnly: Bool
     private let begin = DispatchTime.now().uptimeNanoseconds
     private var resolved: SpeechVoice?
     private var completed = false
@@ -144,17 +145,22 @@ final class SpeechRun: NSObject, AVSpeechSynthesizerDelegate {
         var event = value
         event.requestedVoice = request.voiceIdentifier
         event.fallbackReason = fallbackReason
-        // Only voice/runtime metadata is written. No selection text or audio.
-        if let path = request.progressPath, path.hasPrefix("/"),
-           let data = try? JSONEncoder().encode(event) {
-            try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        // One-shot hs.task may not drain stdout until exit. In snapshot mode
+        // even a failed write must use the exit status, never the blocked pipe.
+        if let path = request.progressPath, path.hasPrefix("/") {
+            do {
+                try JSONEncoder().encode(event).write(to: URL(fileURLWithPath: path), options: .atomic)
+            } catch {
+                if progressOnly { exit(3) }
+            }
         }
-        emitSpeechJSON(event)
+        if !progressOnly { emitSpeechJSON(event) }
     }
 
-    init(request: SpeechRequest, rendering: Bool) {
+    init(request: SpeechRequest, rendering: Bool, progressOnly: Bool) {
         self.request = request
         self.rendering = rendering
+        self.progressOnly = progressOnly
         super.init()
         synthesizer.delegate = self
     }

@@ -1,17 +1,25 @@
 local M = {}
+local maxBytes = 16 * 1024 * 1024
+
+local function sameVersion(a, b)
+  return a and b and a.size == b.size and a.modification == b.modification
+    and a.change == b.change and a.dev == b.dev and a.ino == b.ino
+end
 
 local function readJSON(path)
   local file = io.open(path, "r")
   if not file then return nil end
-  local raw = file:read(16 * 1024 * 1024 + 1); file:close()
-  if #raw > 16 * 1024 * 1024 then return nil end
+  local raw = file:read(maxBytes + 1); file:close()
+  if not raw or #raw > maxBytes then return nil end
   local ok, data = pcall(hs.json.decode, raw)
   return ok and data or nil
 end
 
 function M.normalize(text)
-  return text:lower():gsub("’", "'"):gsub("‘", "'"):gsub("^%s+", "")
-    :gsub("%s+$", ""):gsub("%s+", " ")
+  text = text:lower():gsub("’", "'"):gsub("‘", "'"):gsub("^%s+", "")
+  -- Scan back from the end once, without retrying internal whitespace runs.
+  if text:find("^%s", -1) then text = text:match("^(.*%S)") end
+  return text:gsub("%s+", " ")
 end
 
 function M.new(directory)
@@ -19,6 +27,7 @@ function M.new(directory)
   local config = readJSON(directory .. "/english-source.json")
   local index, watcher, task, pending, dirty = readJSON(indexPath), nil, nil, {}, false
   local stopped = false
+  local oversized, sourceRevision = nil, 0
   local obj = {}
   local function fresh()
     if dirty or not config or not index then return false end
@@ -34,17 +43,27 @@ function M.new(directory)
       for _,fn in ipairs(callbacks) do fn() end
       return
     end
-    dirty = true
+    dirty, oversized = true, nil
+    local before, revision = hs.fs.attributes(config.source), sourceRevision
     task = hs.task.new(config.python, function(code)
       task = nil
       if stopped then return end
-      index = code == 0 and readJSON(indexPath) or nil
+      local output = code == 0 and hs.fs.attributes(indexPath)
+      if output and output.size > maxBytes then
+        -- Rebuilding unchanged inputs cannot make this index fit the read budget.
+        index = nil
+        if revision == sourceRevision and sameVersion(before, hs.fs.attributes(config.source)) then
+          oversized = {source = before, output = output}
+        end
+      else
+        index = code == 0 and readJSON(indexPath) or nil
+      end
       dirty = false
       local callbacks = pending; pending = {}
       for _,fn in ipairs(callbacks) do fn() end
     end, {directory .. "/build_english_index.py", "--source", config.source, "--output", indexPath})
-    if task then task:start() else
-      index, dirty = nil, false
+    if not task or not task:start() then
+      task, index, dirty = nil, nil, false
       local callbacks = pending; pending = {}
       for _,fn in ipairs(callbacks) do fn() end
     end
@@ -52,6 +71,10 @@ function M.new(directory)
   function obj.ensureFresh(callback)
     if not config or stopped then callback(); return end
     if fresh() then callback(); return end
+    if oversized and sameVersion(oversized.source, hs.fs.attributes(config.source))
+        and sameVersion(oversized.output, hs.fs.attributes(indexPath)) then
+      callback(); return
+    end
     obj.refresh(callback)
   end
   function obj.lookup(text)
@@ -72,7 +95,11 @@ function M.new(directory)
     local folder = config.source:match("^(.*)/[^/]+$")
     watcher = hs.pathwatcher.new(folder, function(paths)
       for _,path in ipairs(paths) do
-        if path == config.source then dirty = true; obj.refresh(); break end
+        if path == config.source then
+          sourceRevision = sourceRevision + 1
+          obj.refresh()
+          break
+        end
       end
     end):start()
     if not fresh() then obj.refresh() end
