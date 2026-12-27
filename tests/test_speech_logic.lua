@@ -75,6 +75,26 @@ do
  check(phases[published]=="playing" and #phases==published+1 and phases[#phases]=="stopped",
   "Old helper stdout must not move a playing request back to waiting")
  check(notices[notified]=="mixed fallback" and #notices==notified,"One fallback notice per request")
+
+ local function screen(name,x,id)
+  return {name=function()return name end,fullFrame=function()return {x=x} end,id=function()return id end}
+ end
+ local tablet=screen("OpenDisplay iPad",-3000,3)
+ local screens={tablet}
+ env.hs.screen={allScreens=function()return screens end}
+ local selected
+ env.hs.task.new=function(_,_,args)
+  local display,settings
+  for i,arg in ipairs(args) do
+   if arg=="--settings" then settings=true end
+   if arg=="--screen-id" then display=args[i+1] end
+  end
+  check(settings and display,"Settings must specify a display")
+  return {start=function()selected=display;return true end}
+ end
+ check(not fast.openSettings() and not selected,"No virtual display fallback")
+ screens={screen("Main",0,7),tablet,screen("Left",-1470,42)}
+ check(fast.openSettings() and selected=="42","Route settings to the leftmost physical display")
 end
 
 q.submit("children",settings)

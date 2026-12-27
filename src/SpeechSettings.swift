@@ -81,11 +81,9 @@ final class SpeechSettings: NSObject, NSWindowDelegate {
 
     func show(snapshot: URL? = nil) {
         let visible = screen.visibleFrame
-        let width = min(620, visible.width - 48)
-        let height = min(720, visible.height - 96)
-        let frame = NSRect(x: visible.minX + 24, y: visible.maxY - height - 24, width: width, height: height)
-        // Position before displaying; no activation or main-screen fallback.
-        window = NSPanel(contentRect: frame, styleMask: [.titled, .closable, .nonactivatingPanel],
+        let layout = SpeechWindowPlacement(visible: visible)
+        let width = layout.content.width
+        window = NSPanel(contentRect: layout.content, styleMask: [.titled, .closable, .nonactivatingPanel],
                          backing: .buffered, defer: false, screen: screen)
         window.title = "划词朗读设置"
         window.isReleasedWhenClosed = false
@@ -141,11 +139,8 @@ final class SpeechSettings: NSObject, NSWindowDelegate {
         place(download, y: 625, h: 70)
         refresh(); rateChanged(); refreshStatus()
         window.contentView!.layoutSubtreeIfNeeded()
-        // AppKit can constrain a newly created panel to a default screen. Set
-        // its final global frame explicitly after layout and before display.
-        var finalFrame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: height))
-        finalFrame.origin = NSPoint(x: visible.minX + 24, y: visible.maxY - finalFrame.height - 24)
-        window.setFrame(finalFrame, display: false)
+        layout.apply(frameForContent: window.frameRect(forContentRect:),
+                     setFrame: window.setFrame(_:display:))
         let placement: [String: Any] = ["screenID": (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0,
             "visible": ["x": visible.minX, "y": visible.minY, "w": visible.width, "h": visible.height],
             "frame": ["x": window.frame.minX, "y": window.frame.minY, "w": window.frame.width, "h": window.frame.height],

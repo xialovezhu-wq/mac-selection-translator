@@ -9,8 +9,8 @@ case "$(uname -m)" in
   *) echo "Unsupported architecture" >&2; exit 1 ;;
 esac
 xcrun swiftc -O -parse-as-library -target "$build_target" \
-  "$project_dir/src/SpeechEngine.swift" "$project_dir/src/SpeechSettings.swift" \
-  "$project_dir/src/SpeechHelper.swift" -o "$speech_app/Contents/MacOS/SpeechHelper"
+  "$project_dir/src/SpeechEngine.swift" "$project_dir/src/SpeechWindowPlacement.swift" \
+  "$project_dir/src/SpeechSettings.swift" "$project_dir/src/SpeechHelper.swift" -o "$speech_app/Contents/MacOS/SpeechHelper"
 cat > "$speech_app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

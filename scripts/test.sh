@@ -7,6 +7,8 @@ case "$(uname -m)" in
   arm64) speech_test_target=arm64-apple-macosx15.0 ;;
   *) speech_test_target=x86_64-apple-macosx15.0 ;;
 esac
-xcrun swiftc -parse-as-library -target "$speech_test_target" src/SpeechEngine.swift tests/SpeechPolicyTests.swift -o build/test-speech-policy
+# Use one frontend for these small test sources. Keep the default unoptimized checks.
+xcrun swiftc -whole-module-optimization -parse-as-library -target "$speech_test_target" \
+  src/SpeechEngine.swift src/SpeechWindowPlacement.swift tests/SpeechPolicyTests.swift -o build/test-speech-policy
 build/test-speech-policy
 python3 -I -S scripts/test_lua.py
