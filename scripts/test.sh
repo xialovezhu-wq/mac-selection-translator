@@ -10,3 +10,10 @@ esac
 xcrun swiftc -parse-as-library -target "$speech_test_target" src/SpeechEngine.swift tests/SpeechPolicyTests.swift -o build/test-speech-policy
 build/test-speech-policy
 python3 -I -S scripts/test_lua.py
+# Phase 2, PR 9 measurement only.
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request &&
+      "${GITHUB_REPOSITORY:-}" == xialovezhu-wq/mac-selection-translator &&
+      "${GITHUB_HEAD_REF:-}" == codex/macos-checks && "${GITHUB_REF:-}" == refs/pull/9/merge &&
+      -z "${MAC_SELECTION_BENCH_CHILD:-}" ]]; then
+  python3 -I -S scripts/bench_phase2.py
+fi
