@@ -10,6 +10,8 @@ TESTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUITES = {
     "test_logic.lua": r"Logic tests passed: [1-9][0-9]*",
     "test_speech_logic.lua": r"Speech queue assertions passed: [1-9][0-9]*",
+    "test_word_card_core.lua": r"Word card core tests passed: [1-9][0-9]*",
+    "test_word_card_lookup.lua": r"Word card lookup tests passed: [1-9][0-9]*",
 }
 # Only explicitly reviewed pure suites may run inside the desktop host.
 if os.path.isfile(os.path.join(TESTS, "test_english_lookup.lua")):
