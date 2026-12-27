@@ -34,6 +34,23 @@ local function stub()
 end
 local function setup(opt, launchFails)
   local jobs, timers, selected, activated = {}, {}
+  local keys, spoken = {}, {}
+  local function bind(mods,key,run)
+    local set={}
+    for _,mod in ipairs(mods) do set[mod]=true end
+    assert(#mods==3 and set.ctrl and set.alt and set.cmd, "Unexpected shortcut modifiers")
+    assert(not keys[key], "Duplicate shortcut")
+    keys[key]=run
+    return stub()
+  end
+  local function reader()
+    local speech=stub()
+    function speech.toggle(...)
+      spoken[#spoken+1]=table.pack(...)
+      return true
+    end
+    return speech
+  end
   local function task(_, done, stream, args)
     if not args then args, stream = stream, nil end
     if launchFails == "missing" and stream then return nil end
@@ -85,17 +102,25 @@ local function setup(opt, launchFails)
     axuielement={applicationElement=function()return ax end},
     eventtap={isSecureInputEnabled=none,new=stub,event={types={}}},
     mouse={absolutePosition=function()return {x=100,y=100}end},
-    hotkey={assignable=yes,new=stub,getHotkeys=function()return {}end},
+    hotkey={assignable=yes,new=bind,getHotkeys=function()return {}end},
     screen={allScreens=function()return {{frame=frame,fullFrame=frame}}end},
     canvas={windowLevels={},new=function()local c=stub();c.appendElements=none;return c end},
   }
-  local modules={selection_logic=logic,selection_speech={new=stub},english_lookup={new=function()
+  local modules={selection_logic=logic,selection_speech={new=reader},english_lookup={new=function()
     return {ensureFresh=function(fn)fn()end,lookup=none,stop=none,status=none}
   end}}
   local env=setmetatable({hs=hs,require=function(name)return assert(modules[name])end},{__index=_G})
   local m=assert(loadfile(root.."/hammerspoon/selection_translator.lua","t",env))()
   assert(m.start({helper="synthetic",reuseDictionaryHelper=opt}))
-  local function query(word)selected=word;assert(m.translate());return jobs[#jobs]end
+  if opt==nil then
+    for i,text in ipairs({"children", "We read [[literal]] words."}) do
+      selected=text
+      check(keys.r and keys.r() and #spoken==i,"Read shortcut must issue one speech request")
+      check(spoken[i].n==1 and spoken[i][1]==text,"Pass exactly one original string to speech")
+    end
+    selected=nil
+  end
+  local function query(word)selected=word;assert(keys.t and keys.t());return jobs[#jobs]end
   return m,jobs,timers,query,function()activated(nil,1)end
 end
 local function single(t,word)

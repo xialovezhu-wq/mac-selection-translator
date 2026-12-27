@@ -33,6 +33,10 @@ local current = cards.withHistory(base, "seal", response, records, page)
 check(current[1].origin == "示例" and current[2].historyId == 4, "The current context comes first")
 local filtered = cards.build("seal", response, {{meaning="DOC-REF-42 标签\n动物", review_note="文档 tmp/source.txt"}})
 check(filtered[1].gloss == "动物" and not filtered[1].note, "Omit record labels and file paths")
+for _, note in ipairs({"messages/42 辨义", "注意：看 messages/3", "消息 messages/77.md"}) do
+  local private = cards.build("seal", response, {{meaning="海豹", review_note=note}})
+  check(not private[1].note, "Do not expose a message locator in a review hint")
+end
 local plain = cards.build("seal", response, {{meaning="动物", review_note="and/or 的用法"}})
 check(plain[1].note == "and/or 的用法", "A slash alone does not make a path")
 

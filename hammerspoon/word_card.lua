@@ -136,7 +136,7 @@ end
 local function isUsefulNote(s)
   if not short(s, 46) or not logic.hasChinese(s) or hasMetadata(s) then return false end
   for _, marker in ipairs({"已掌握","掌握度","独立掌握","未观察","未见","未记录","本轮","原话",
-      "capture","Capture","附件","助手","讲解后","用户","首译","复译","读成","译成了"}) do
+      "capture","Capture","messages/","附件","助手","讲解后","用户","首译","复译","读成","译成了"}) do
     if hasHint(s, marker) then return false end
   end
   return not s:find("%d%d%d%d%-%d%d") and not s:find("%f[%a]m%d")
