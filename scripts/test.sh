@@ -25,10 +25,3 @@ if [[ -n "$python_pid" ]]; then
   trap - EXIT
 fi
 python3 -I -S scripts/test_lua.py
-# Temporary full comparison for PR 17 only.
-if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request &&
-      "${GITHUB_REPOSITORY:-}" == xialovezhu-wq/mac-selection-translator &&
-      "${GITHUB_HEAD_REF:-}" == codex/parallel-macos-tests && "${GITHUB_REF:-}" == refs/pull/17/merge &&
-      -z "${MAC_SELECTION_BENCH_CHILD:-}" ]]; then
-  python3 -I -S scripts/bench_phase3.py
-fi
