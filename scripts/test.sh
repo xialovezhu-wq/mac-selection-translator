@@ -9,12 +9,4 @@ case "$(uname -m)" in
 esac
 xcrun swiftc -O -parse-as-library -target "$speech_test_target" src/SpeechEngine.swift tests/SpeechPolicyTests.swift -o build/test-speech-policy
 build/test-speech-policy
-if command -v hs >/dev/null 2>&1; then
-  # Pass the path as a Lua literal via JSON escaping; do not interpolate selected text.
-  logic_file="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1],ensure_ascii=False))' "$project_dir/tests/test_logic.lua")"
-  hs -c "dofile($logic_file)"
-  speech_file="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1],ensure_ascii=False))' "$project_dir/tests/test_speech_logic.lua")"
-  hs -c "dofile($speech_file)"
-else
-  echo "Hammerspoon CLI unavailable; run tests/test_logic.lua in the Hammerspoon console."
-fi
+python3 -I -S scripts/test_lua.py
