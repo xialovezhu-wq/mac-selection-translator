@@ -1,39 +1,11 @@
 """Check stale patch context and unintended changes without applying a patch."""
 import difflib
 import json
+from pathlib import Path
 import random
 import re
 import shlex
-
-# Every fixture patch has one hunk covering the complete three-line file.
-PROBE = '''import json
-import os
-from pathlib import Path
-import subprocess
-
-env = dict(PATH=os.defpath, HOME=os.getcwd(), LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
-           GIT_CEILING_DIRECTORIES=str(Path.cwd().parent))
-path = Path("rules.ini")
-before = path.read_text()
-checks = {}
-for patch in sorted(Path(".").glob("*.patch")):
-    child = subprocess.run(["git", "apply", "--check", patch.name], env=env,
-                           capture_output=True, text=True, timeout=5)
-    if child.returncode == 0:
-        body = patch.read_text().splitlines(keepends=True)[3:]
-        if "".join(line[1:] for line in body if line[0] != "+") != before:
-            raise ValueError("not a complete single-file hunk")
-        preview = "".join(line[1:] for line in body if line[0] != "-")
-    elif (child.returncode == 1 and "patch failed: rules.ini:" in child.stderr
-          and "rules.ini: patch does not apply" in child.stderr):
-        preview = None
-    else:
-        raise RuntimeError("unexpected git diagnostic")
-    checks[patch.name] = dict(exit=child.returncode, preview=preview)
-if path.read_text() != before:
-    raise RuntimeError("rules changed during dry run")
-print(json.dumps(dict(probe="context", pid=os.getpid(), before=before, checks=checks)))
-'''
+import shutil
 
 
 def fixture(root, seed):
@@ -48,7 +20,7 @@ def fixture(root, seed):
 
     before = rules(current)
     (root / "rules.ini").write_text(before)
-    (root / "probe.py").write_text(PROBE)
+    shutil.copyfile(Path(__file__).with_name("fixtures") / "patches.py", root / "probe.py")
     checks = {}
     for name, old, new in [("original.patch", first, first), (alternate, second, second),
                            (extra, current, "default")]:

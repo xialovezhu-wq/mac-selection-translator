@@ -1,4 +1,6 @@
 """The driver observes git apply --check. Only these disposable test copies are patched."""
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -7,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import conflicts
+from fixtures import patches
 
 
 class ConflictTests(unittest.TestCase):
@@ -84,6 +88,49 @@ class ConflictTests(unittest.TestCase):
             self.assertFalse(proven(aggregated_output=json.dumps(row)))
         self.sample(31)
         self.assertFalse(proven())
+
+    def test_select_git_requires_a_valid_executable(self):
+        self.sample(31)
+        target = self.root / "usr/bin/git"
+        target.parent.mkdir(parents=True)
+        target.symlink_to(sys.executable)
+        missing = subprocess.TimeoutExpired("xcode-select", 2)
+        with patch.object(sys, "platform", "darwin"), patch.object(subprocess, "run") as run:
+            run.side_effect = [FileNotFoundError(), missing, subprocess.CompletedProcess([], 0, ""),
+                               subprocess.CompletedProcess([], 0, "relative"),
+                               subprocess.CompletedProcess([], 1, str(self.root)),
+                               subprocess.CompletedProcess([], 0, str(self.root) + "\n")]
+            for _ in range(5):
+                self.assertEqual(patches.select_git({}), "git")
+            self.assertEqual(patches.select_git({}), str(target))
+        with patch.object(sys, "platform", "linux"), patch.object(subprocess, "run") as run:
+            self.assertEqual(patches.select_git({}), "git")
+            run.assert_not_called()
+
+    def test_one_retry_per_preview_and_no_retry_on_other_errors(self):
+        original, review, update = "original.patch", "review.patch", "update.patch"
+        timeout = subprocess.TimeoutExpired("git", 5)
+        ok = subprocess.CompletedProcess([], 0)
+        conflict = subprocess.CompletedProcess([], 1)
+        for responses, names, diagnostics, exit_code in [
+            ([ok, timeout, conflict, ok], [original, review, review, update], ["retry_git_timeout"], 0),
+            ([timeout, timeout], [original, original], ["retry_git_timeout", "git_timeout"], 2),
+            ([timeout, ok, timeout], [original, original, review], ["retry_git_timeout", "git_timeout"], 2),
+            ([FileNotFoundError()], [original], ["git_unavailable"], 2),
+        ]:
+            with self.subTest(diagnostics=diagnostics, names=names), redirect_stderr(StringIO()) as log, \
+                 patch.object(patches, "select_git", return_value="git") as choose, \
+                 patch.object(subprocess, "run", side_effect=responses) as run:
+                if exit_code:
+                    with self.assertRaises(SystemExit) as error:
+                        list(patches.checked_patches())
+                    self.assertEqual(error.exception.code, exit_code)
+                else:
+                    self.assertEqual(list(patches.checked_patches()), [(original, ok), (review, conflict), (update, ok)])
+                choose.assert_called_once()
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 [["git", "apply", "--check", name] for name in names])
+                self.assertEqual([json.loads(line)["kind"] for line in log.getvalue().splitlines()], diagnostics)
 
     def test_no_match_is_distinct_from_broken_patch(self):
         self.sample(31)
