@@ -90,6 +90,42 @@ local saved=card({record})[1]
 check(saved.usage and saved.usage.en=="river otter" and saved.term=="sea otter",
       "An unverified saved form can coexist with a matched phrase")
 check(card({}, {sentence=record.sentence})[1].gloss=="海獭", "An unlabelled page still resolves phrases")
+
+local repeated={}
+for i=1,40 do
+  repeated[i]={id=i,day="D"..i,kind="reading",form="otter",meaning="水獭",
+    sentence="Group"..i.." studied otters here."}
+end
+local first=card({repeated[1]})[1]
+local probes=calls
+local compact=card(repeated)
+check(probes>0 and calls==probes and compact[1].historyId==1 and compact[1].source==first.source
+      and compact[1].blocks[compact[1].focusIndex].en=="otters",
+      "Only the first of identical confirmed meanings needs inflection matching")
+repeated[1].sentence="An otter sleeps."
+repeated[40].meaning="另一义项"
+failOnce="otters"
+local distinct=card(repeated)
+check(distinct[2].historyId==40 and distinct[2].blocks and distinct[2].blocks[distinct[2].focusIndex].en=="otters",
+      "A later meaning must still see the retry after a transient failure")
+local proxy=setmetatable({}, {__index=repeated,__metatable=false})
+check(card(proxy)[2].historyId==40, "A proxy may expose more records than its length")
+repeated[40].meaning="水獭"
+failOnce="otters"
+local current=card(repeated,{sentence="Otters swim."})
+check(current[1].blocks and current[1].blocks[current[1].focusIndex].en=="Otters" and current[2].historyId==1,
+      "Keep the original lookup order when a page still needs matching")
+local other={day="D2",id=2,sentence="A sea otter swam."}
+local one={day="D1",id=1,sentence="An otter sleeps."}
+one.form,one.meaning,other.form,other.meaning="otter","水獭","sea otter","水獭"
+check(card({one,other})[2].term=="sea otter","The same gloss may belong to another form")
+for _,fields in ipairs({{"otter",""},{"other","水獭"}}) do
+  one.form,other.form=fields[1],fields[1]
+  one.meaning,other.meaning=fields[2],fields[2]
+  check(card({one,other})[2].term=="sea otter" and card({other,one})[2].term=="otter",
+        "A displayed phrase gloss is not a confirmed meaning for the whole history")
+end
+
 rows["sea otter"]=nil
 check(card(contacts)[1].gloss=="新的释义", "A removed phrase must not survive its card")
 
