@@ -6,6 +6,7 @@ local personal
 local hotkeys, canvas, tap, appWatcher = {}, nil, nil, nil
 local helper, helperTask, timeoutTimer, loadingTimer, closeTimer, warmTask
 local reuseDictionaryHelper, session
+local SESSION_LOOKUP_LIMIT = 128
 local generation, running, panelData = 0, false, nil
 local speech, settingsHotkey
 local cache = logic.cache(128, 300)
@@ -228,12 +229,32 @@ local function sendFrame(s, input)
   return ok and sent
 end
 
+-- Validate both transports before a malformed reply can be cached or rendered.
+local function validResponse(response)
+  if type(response) ~= "table" or type(response.ok) ~= "boolean" then return false end
+  local value = response[response.ok and "result" or "error"]
+  if type(value) ~= "string" or not value:find("[^ \t-\r]") then return false end
+  if response.lookupTerm ~= nil and type(response.lookupTerm) ~= "string" then return false end
+  if response.message ~= nil and type(response.message) ~= "string" then return false end
+  local parts = response.partsOfSpeech
+  if parts ~= nil then
+    if type(parts) ~= "table" then return false end
+    local length = #parts
+    for key in pairs(parts) do
+      if math.type(key) ~= "integer" or key < 1 or key > length then return false end
+    end
+    for i = 1, length do if type(parts[i]) ~= "string" then return false end end
+  end
+  return true
+end
+
 local function startSession()
-  local s = {buffer = ""}
+  local s = {buffer = "", completed = 0}
   local function failed()
     if session ~= s then return false end
     local pending = s.pending
-    if not s.handshake then reuseDictionaryHelper = false end
+    -- A handshake alone does not prove the prewarmed worker is usable.
+    if not s.ready then reuseDictionaryHelper = false end
     closeSession(s)
     if pending then pending(1, "") end
     return false
@@ -256,23 +277,27 @@ local function startSession()
       if not sendFrame(s, '{"text":"hello"}') then return failed() end
       return true
     end
-    if type(response.ok) ~= "boolean" or (response.ok and type(response.result) ~= "string") then
-      return failed()
-    end
+    if not validResponse(response) then return failed() end
     if warmTask == task then warmTask = nil end
     local pending = s.pending
     s.pending, s.ready = nil, true
-    stopTimer(s.timer)
-    local idle
-    idle = hs.timer.doAfter(30, function()
-      if s.timer == idle then closeSession(s) end
-    end)
-    s.timer = idle
+    -- Count complete user replies, including misses. A busy process may never idle.
+    if pending then s.completed = s.completed + 1 end
+    if s.completed >= SESSION_LOOKUP_LIMIT then
+      closeSession(s)
+    else
+      stopTimer(s.timer)
+      local idle
+      idle = hs.timer.doAfter(30, function()
+        if s.timer == idle then closeSession(s) end
+      end)
+      s.timer = idle
+    end
     if pending then pending(0, line) end
-    return true
+    return session == s
   end
   s.task = hs.task.new(helper, failed, stream, {"--word-session"})
-  if not s.task then return false end
+  if not s.task then reuseDictionaryHelper = false; return false end
   session, warmTask = s, s.task
   s.timer = hs.timer.doAfter(3, function()
     if session == s and not s.ready then failed() end
@@ -319,7 +344,7 @@ local function translateOffline(selection, start, captureMs, ticket, mouse)
     return true
   end
   loadingTimer = hs.timer.doAfter(0.08, function()
-    if ticket == generation then show(selection.text, "正在查询本地词典…", "本地查询", mouse) end
+    if ticket == generation and helperTask then show(selection.text, "正在查询本地词典…", "本地查询", mouse) end
   end)
   local request = {text = selection.text, forceSentence = selection.forceSentence}
   local task = startDictionaryTask(request, function(code, stdout)
@@ -329,7 +354,7 @@ local function translateOffline(selection, start, captureMs, ticket, mouse)
     local app = hs.application.frontmostApplication()
     if not app or app:pid() ~= selection.pid then M.dismiss(); return end
     local ok, response = pcall(hs.json.decode, stdout)
-    if code ~= 0 or not ok or type(response) ~= "table" then
+    if code ~= 0 or not ok or not validResponse(response) then
       show(selection.text, "本地词典进程未能完成查询，请重试。", "本地提示", mouse)
       remember({kind = "translation", state = "helper_failed", resultMs = (now() - start) * 1000})
       return
@@ -342,7 +367,7 @@ local function translateOffline(selection, start, captureMs, ticket, mouse)
   end
   helperTask = task
   timeoutTimer = hs.timer.doAfter(15, function()
-    if ticket ~= generation then return end
+    if ticket ~= generation or not helperTask then return end
     cancelRequest()
     show(selection.text, "本地查询超时，请缩小选区后重试。", "本地提示", mouse)
     remember({kind = "translation", state = "timeout", resultMs = (now() - start) * 1000})

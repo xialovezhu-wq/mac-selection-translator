@@ -1,12 +1,29 @@
 -- Pure Lua. Only synthetic task callbacks can supply selections or replies.
-local root = debug.getinfo(1, "S").source:sub(2):match("^(.*)/tests/test_word_session.lua$")
+local root = debug.getinfo(1, "S").source:sub(2):match("^(.*)/tests/test_word_session.lua$") or "."
 local logic = dofile(root .. "/hammerspoon/selection_logic.lua")
 local hello = '{"text":"hello"}'
 local ready = '{"ready":"word-session-v1"}'
 local answer = '{"ok":true,"result":"释义"}'
+local declined = '{"ok":false,"error":"dictionary_miss"}'
+local count=0
+local function check(value, message)
+  if not value then error(message or "word session assertion failed", 2) end
+  count=count+1
+end
 local function decode(s)
   if s == ready then return {ready="word-session-v1"} end
   if s == answer then return {ok=true, result="释义", engine="apple_dictionary"} end
+  if s == declined then return {ok=false,error="dictionary_miss"} end
+  if s == "badpos" then return {ok=true,result="释义",partsOfSpeech=42} end
+  if s == "badtag" then return {ok=true,result="释义",partsOfSpeech={{}}} end
+  if s == "badterm" then return {ok=true,result="释义",lookupTerm=42} end
+  if s == "badmessage" then return {ok=false,message={}} end
+  if s == "missingerror" then return {ok=false} end
+  if s == "blankerror" then return {ok=false,error="  "} end
+  if s == "blankresult" then return {ok=true,result="  "} end
+  if s == "emptyresult" then return {ok=true,result=""} end
+  if s == "objectpos" then return {ok=true,result="释义",partsOfSpeech={tag="noun"}} end
+  if s == "validpos" then return {ok=true,result="释义",partsOfSpeech={"名词","动词"},lookupTerm="child"} end
   if s == "{}" then return {} end
   error("invalid frame")
 end
@@ -19,6 +36,7 @@ local function setup(opt, launchFails)
   local jobs, timers, selected, activated = {}, {}
   local function task(_, done, stream, args)
     if not args then args, stream = stream, nil end
+    if launchFails == "missing" and stream then return nil end
     local t = {done=done, original=done, stream=stream, args=args, writes={}}
     jobs[#jobs+1]=t
     function t:start()
@@ -81,21 +99,21 @@ local function setup(opt, launchFails)
   return m,jobs,timers,query,function()activated(nil,1)end
 end
 local function single(t,word)
-  assert(not t.stream and t.args[1]=="--input-bytes" and tonumber(t.args[2])==#t.writes[1])
-  assert(t.writes[1]=='{"text":"'..word..'"}')
+  check(not t.stream and t.args[1]=="--input-bytes" and tonumber(t.args[2])==#t.writes[1])
+  check(t.writes[1]=='{"text":"'..word..'"}')
   t:exit()
 end
 local function warm(t)
-  assert(t.args[1]=="--word-session" and #t.writes==0)
-  assert(t:feed(ready:sub(1,8)) and #t.writes==0)
-  assert(t:feed(ready:sub(9).."\n") and t.writes[1]==hello.."\n")
-  assert(t:feed(answer.."\n"))
+  check(t.args[1]=="--word-session" and #t.writes==0)
+  check(t:feed(ready:sub(1,8)) and #t.writes==0)
+  check(t:feed(ready:sub(9).."\n") and t.writes[1]==hello.."\n")
+  check(t:feed(answer.."\n"))
 end
 
 local m,jobs,timers,query,activate=setup(nil)
 single(jobs[1],"hello")
 single(query("word"),"word")
-assert(#jobs==2 and m.status().last.state=="ok")
+check(#jobs==2 and m.status().last.state=="ok")
 m.stop()
 
 m,jobs,timers,query,activate=setup(true)
@@ -104,28 +122,32 @@ single(query("early"),"early") -- Cannot send input before the handshake.
 warm(t)
 local idle=timers[30]
 query("survey")
-assert(t.writes[2]=='{"text":"survey"}\n' and idle.stopped)
+local oldLoading,oldTimeout=timers[0.08],timers[15]
+check(t.writes[2]=='{"text":"survey"}\n' and idle.stopped)
 idle.fire() -- Even a queued stale timer must not kill the new request.
-assert(t.running and t:feed(answer:sub(1,14)) and not m.status().popupVisible)
-assert(t:feed(answer:sub(15).."\n") and m.status().last.state=="ok")
+check(t.running and t:feed(answer:sub(1,14)) and not m.status().popupVisible)
+check(t:feed(answer:sub(15).."\n") and m.status().last.state=="ok")
+local resultLines=m.status().panel.lines
+oldLoading.fire();oldTimeout.fire()
+check(m.status().last.state=="ok" and m.status().panel.lines==resultLines, "late timers replaced success")
 query("survey")
-assert(m.status().last.cached and #t.writes==2)
+check(m.status().last.cached and #t.writes==2)
 single(query("I like this."),"I like this.")
 single(query("in response to"),"in response to")
 query("students")
-assert(t.writes[3]=='{"text":"students"}\n')
+check(t.writes[3]=='{"text":"students"}\n')
 single(query("other"),"other")
-assert(t.killed and not t:feed(answer.."\n"))
+check(t.killed and not t:feed(answer.."\n"))
 local before=#jobs
 t:exit(1)
-assert(#jobs==before and m.status().last.state=="ok")
+check(#jobs==before and m.status().last.state=="ok")
 local replacement=jobs[#jobs-1]
 warm(replacement)
 query("again");activate()
-assert(replacement.killed and not replacement:feed(answer.."\n") and not m.status().popupVisible)
+check(replacement.killed and not replacement:feed(answer.."\n") and not m.status().popupVisible)
 m.stop()
 
-for _,fault in ipairs({"malformed","missing","double","huge","crash","broken pipe"}) do
+for _,fault in ipairs({"malformed","missing","double","huge","crash","broken pipe","badpos","badtag","badterm","badmessage"}) do
   m,jobs,timers,query=setup(true)
   t=jobs[1];warm(t)
   if fault=="broken pipe" then t.failWrite=true end
@@ -134,30 +156,45 @@ for _,fault in ipairs({"malformed","missing","double","huge","crash","broken pip
   elseif fault=="missing" then t:feed("{}\n")
   elseif fault=="double" then t:feed(answer.."\n"..answer.."\n")
   elseif fault=="huge" then t:feed(("a"):rep(1024*1024+1))
-  elseif fault=="crash" then t:exit(1) end
-  assert(not t.running and #jobs==2 and not timers[15].stopped, fault)
+  elseif fault=="crash" then t:exit(1)
+  elseif fault:match("^bad") then t:feed(fault.."\n") end
+  check(not t.running and #jobs==2 and not timers[15].stopped, fault)
   t:exit(1)
-  assert(#jobs==2,"duplicate fallback")
+  check(#jobs==2,"duplicate fallback")
   single(jobs[2],"word")
-  assert(m.status().last.state=="ok" and timers[15].stopped)
+  check(m.status().last.state=="ok" and timers[15].stopped)
+  m.stop()
+end
+
+-- A broken helper can also return a bad frame on the one-shot retry.
+-- It must neither poison the cache nor prevent a clean retry of the same word.
+for _,fault in ipairs({"badpos","badtag","badterm","badmessage","{}","missingerror","blankerror","blankresult","emptyresult","objectpos"}) do
+  m,jobs,timers,query=setup(true)
+  t=jobs[1];warm(t);query("sample")
+  check(not t:feed(fault.."\n") and #jobs==2)
+  jobs[2].original(0,fault,"")
+  check(m.status().last.state=="helper_failed" and m.status().cacheEntries==0)
+  check(#jobs==2 and timers[15].stopped)
+  single(query("sample"),"sample")
+  check(m.status().last.state=="ok" and not m.status().last.cached)
   m.stop()
 end
 
 m,jobs,timers,query=setup(true)
 t=jobs[1];warm(t);query("late")
-assert(t:feed(answer:sub(1,6)))
+check(t:feed(answer:sub(1,6)))
 timers[15].fire()
-assert(t.killed and m.status().last.state=="timeout")
-assert(not t:feed(answer:sub(7).."\n") and #jobs==1)
+check(t.killed and m.status().last.state=="timeout")
+check(not t:feed(answer:sub(7).."\n") and #jobs==1)
 m.stop()
 
 m,jobs,timers,query=setup(true)
 t=jobs[1];warm(t);timers[30].fire()
-assert(t.killed)
+check(t.killed)
 single(query("restart"),"restart")
 warm(jobs[2])
 query("next");m.stop()
-assert(jobs[2].killed and not jobs[2]:feed(answer.."\n") and not m.status().running)
+check(jobs[2].killed and not jobs[2]:feed(answer.."\n") and not m.status().running)
 
 for _,fault in ipairs({"incompatible","timeout","launch"}) do
   m,jobs,timers,query=setup(true,fault=="launch")
@@ -165,10 +202,83 @@ for _,fault in ipairs({"incompatible","timeout","launch"}) do
   if fault=="launch" then single(jobs[2],"hello")
   elseif fault=="timeout" then timers[3].fire()
   else t:feed("{}\n") end
-  assert(#t.writes==0 and not t.running)
-  local count=#jobs
+  check(#t.writes==0 and not t.running)
+  local launches=#jobs
   single(query("safe"),"safe")
-  assert(#jobs==count+1,"unsupported helper repeatedly probed")
+  check(#jobs==launches+1,"unsupported helper repeatedly probed")
   m.stop()
 end
-print("Word session lifecycle tests passed")
+m,jobs,timers,query=setup(true,"missing")
+single(jobs[1],"hello")
+single(query("ordinary"),"ordinary")
+check(#jobs==2 and m.status().last.state=="ok")
+m.stop()
+
+-- An unhealthy hello must not launch another worker for every selection.
+for _,fault in ipairs({"hang","malformed","exit"}) do
+  m,jobs,timers,query=setup(true)
+  t=jobs[1]
+  check(t:feed(ready.."\n") and t.writes[1]==hello.."\n")
+  if fault=="hang" then timers[3].fire()
+  elseif fault=="exit" then t:exit(1)
+  else check(not t:feed("{}\n")) end
+  for _,word in ipairs({"alpha","beta","gamma","delta","epsilon","zeta"}) do
+    single(query(word),word)
+  end
+  check(#jobs==7 and m.status().last.state=="ok",fault)
+  m.stop()
+end
+
+-- An ordinary miss is a valid reply. Inflected forms can change headword.
+m,jobs,timers,query=setup(true)
+t=jobs[1];warm(t);query("unknown")
+check(t:feed(declined.."\n") and m.status().last.state=="dictionary_miss")
+check(m.status().cacheEntries==0 and #jobs==1)
+query("children")
+check(t:feed("validpos\n") and m.status().last.partOfSpeechAvailable)
+check(m.status().cacheEntries==1 and #jobs==1)
+m.stop()
+
+-- Keep the stream busy beyond its idle timeout. Neither hello nor a cache
+-- hit consumes a user reply. The last complete reply must still be delivered.
+for _,last in ipairs({answer,declined}) do
+  m,jobs,timers,query=setup(true)
+  t=jobs[1];warm(t)
+  for i=0,126 do
+    local word="probe"..string.char(97+math.floor(i/26),97+i%26)
+    assert(query(word)==t and t:feed(answer.."\n"), "retired before the limit")
+  end
+  query("probeaa")
+  check(m.status().last.cached and #t.writes==128 and t.running)
+  query("boundary")
+  check(t:feed(last:sub(1,6)) and t.running and not m.status().popupVisible)
+  check(not t:feed(last:sub(7).."\n") and t.killed and #jobs==1 and #t.writes==129)
+  check(m.status().last.state==(last==answer and "ok" or "dictionary_miss"))
+  query(last==answer and "boundary" or "probeaa")
+  check(m.status().last.cached and #jobs==1, "retirement cleared cached results")
+  single(query("restart"),"restart")
+  check(#jobs==3 and m.status().last.state=="ok", "first lookup after retirement")
+  local fresh=jobs[2]
+  warm(fresh)
+  query("next")
+  t:exit(1)
+  check(not t:feed(answer.."\n") and fresh.running and not m.status().popupVisible)
+  check(fresh:feed(answer.."\n") and m.status().last.state=="ok" and #jobs==3)
+  m.stop()
+  check(fresh.killed)
+end
+
+-- The replacement query must cancel a one-shot retry from a broken stream.
+m,jobs,timers,query=setup(true)
+t=jobs[1];warm(t);query("first")
+t:feed(answer:sub(1,6));t:exit(1)
+local retry=jobs[2]
+local active=query("second")
+check(retry.killed and #jobs==4)
+retry:exit()
+check(not t:feed(answer:sub(7).."\n") and not m.status().popupVisible)
+single(active,"second")
+check(m.status().last.state=="ok" and #jobs==4)
+m.stop()
+print("Word session lifecycle tests passed: "..count)
+return count

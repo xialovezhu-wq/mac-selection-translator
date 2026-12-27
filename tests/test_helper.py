@@ -17,10 +17,14 @@ def query(text, helper=HELPER, **options):
     return json.loads(result.stdout)
 
 
+def read_health():
+    return json.loads(subprocess.check_output([str(HELPER), "--health"], timeout=10))
+
+
 class HelperTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.health = json.loads(subprocess.check_output([str(HELPER), "--health"], timeout=10))
+        cls.health = read_health()
 
     def check_dictionary(self, helper):
         # Reuse exact inputs only within one pass over this executable.
@@ -92,6 +96,13 @@ class HelperTests(unittest.TestCase):
             self.assertRegex(result["result"], r"[\u3400-\u9fff]")
             return result["result"]
         self.assertNotIn("engine", result)
+        if (unknown and result["error"] == "no_chinese_translation"
+                and self.health["sentenceTranslation"] in ("not_downloaded", "unsupported")):
+            # Translation ran after the class probe. Verify the state change without replaying the input.
+            self.assertIs(result["ok"], False)
+            self.assertNotIn("result", result)
+            self.assertEqual(read_health()["sentenceTranslation"], "installed", result)
+            return
         if unknown and self.health["sentenceTranslation"] == "installed":
             self.assertIn(result["error"], ["translation_failed", "no_chinese_translation"])
         else:

@@ -612,7 +612,20 @@ local function personalSense(selected,response,c,rowSenses,lookup)
   return {gloss=gloss,usage=usage,source=sentence,blocks=blocks,focusIndex=focusIndex,term=focus,
     needsAlignment=blocks and #blocks>1 or nil,confirmedGloss=exactBlock and (confirmed or (phraseInfo and gloss)) or nil,
     pos=specific and readingPart({meaning=c.meaning},term) or nil, learned=true,
-    origin=tag,day=c.day,exampleLabel=kind.."片段",note=note,historyId=c.id}
+    origin=tag,day=c.day,exampleLabel=kind.."片段",note=note,historyId=c.id},confirmed
+end
+
+-- Check the whole tail once. Skipping a duplicate in the middle can change
+-- which later sense or page sees a transient dictionary error.
+local function sameMeaningToEnd(contacts,first)
+  if getmetatable(contacts)~=nil or getmetatable(first)~=nil then return false end
+  for i=2,#contacts do
+    local c=contacts[i]
+    if type(c)~="table" or getmetatable(c)~=nil or c.form~=first.form or c.meaning~=first.meaning
+        or type(c.day)~="string" or type(c.sentence or "")~="string"
+        or type(c.usage or "")~="string" or type(c.note or "")~="string" then return false end
+  end
+  return true
 end
 
 function M.withHistory(senses,selected,response,contacts,page)
@@ -623,14 +636,15 @@ function M.withHistory(senses,selected,response,contacts,page)
   if dictionaryQuery and contacts and (contacts[2] or (contacts[1] and page and page.sentence)) then
     lookup=cardLookup()
   end
-  for _,c in ipairs(contacts or {}) do
-    local match=personalSense(selected,response,c,base,lookup)
+  for i,c in ipairs(contacts or {}) do
+    local match,confirmed=personalSense(selected,response,c,base,lookup)
     if match then
       local signature=match.term:lower().."\0"..match.gloss
       if not used[signature] then
         result[#result+1]=match;used[signature]=true
       end
       if #result>=2 then break end
+      if i==1 and confirmed and page==nil and sameMeaningToEnd(contacts,c) then break end
     end
   end
   if page and page.blocks and #page.blocks>0 then
