@@ -42,11 +42,13 @@ class SpeechProtocolTests(unittest.TestCase):
                             break
                         data.extend(chunk)
                         self.assertLessEqual(len(data), 65536, "Excess speech metadata")
-                    self.assertEqual(process.wait(timeout=2), 0)
+                    code = process.wait(timeout=2)
                 finally:
                     if process.poll() is None:
                         process.kill()
             collected = [json.loads(line) for line in data.splitlines()]
+            # Preserve a useful failure code without logging the selection or the full voice record.
+            self.assertEqual(code, 0, [(event.get("event"), event.get("error")) for event in collected])
             self.assertIn([event["event"] for event in collected],
                           (["resolved", "finished"], ["resolved", "started", "finished"]))
             first = collected[0]
