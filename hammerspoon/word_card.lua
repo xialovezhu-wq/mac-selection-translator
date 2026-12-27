@@ -208,6 +208,7 @@ local function candidateFor(entry, senses, pos)
 end
 
 local corpus, sampleQuery, dictionary, dictionaryQuery
+local batches = {}
 
 function M.openCorpus(directory)
   M.closeCorpus()
@@ -232,6 +233,8 @@ end
 function M.closeCorpus()
   if dictionaryQuery then dictionaryQuery:finalize(); dictionaryQuery = nil end
   if dictionary then dictionary:close(); dictionary = nil end
+  for _, query in pairs(batches) do query:finalize() end
+  batches = {}
   if sampleQuery then sampleQuery:finalize(); sampleQuery = nil end
   if corpus then corpus:close(); corpus = nil end
 end
@@ -259,20 +262,86 @@ function M.localEntry(text, withSize)
   return entry
 end
 
-local function findSample(term, gloss)
-  if not sampleQuery or not term:find("^[%a][%a '%-]*$") then return end
-  for part in gloss:gsub("；", "\n"):gsub("、", "\n"):gmatch("[^\n]+") do
-    local hint = trim(part):gsub("（.-）", ""):gsub("的$", ""):gsub("地$", "")
-    if short(hint, 12) and logic.hasChinese(hint) and not hint:find("%a") then
-      sampleQuery:reset(); sampleQuery:bind_values('"' .. term .. '"', hint)
-      if sampleQuery:step() == hs.sqlite3.ROW then
-        local blocks, credit = sampleQuery:get_values()[1], sampleQuery:get_values()[2]
-        sampleQuery:reset()
-        return hs.json.decode(blocks), credit
-      end
+local function sampleHints(gloss)
+  local parts = gloss:gsub("；", "\n"):gsub("、", "\n"):gmatch("[^\n]+")
+  return function()
+    for part in parts do
+      local hint = trim(part):gsub("（.-）", ""):gsub("的$", ""):gsub("地$", "")
+      -- %a can classify an individual byte of a Chinese character as a letter.
+      if short(hint, 12) and logic.hasChinese(hint) and not hint:find("[A-Za-z]") then return hint end
+    end
+  end
+end
+
+local function oneSample(match, gloss)
+  for hint in sampleHints(gloss) do
+    sampleQuery:reset()
+    if sampleQuery:bind_values(match, hint) == hs.sqlite3.OK and sampleQuery:step() == hs.sqlite3.ROW then
+      local row = sampleQuery:get_values()
+      sampleQuery:reset()
+      return hs.json.decode(row[1]), row[2]
     end
   end
   sampleQuery:reset()
+end
+
+-- Aggregate only a winning key per hint, never the contents of all English hits.
+-- Fixed-width length, sign group and hexadecimal rowid sort as length(en), rowid.
+-- The decimal suffix keeps the full signed rowid for the join, even above 2^53.
+local winner = "min(CASE WHEN instr(zh, ?) > 0 THEN sort_key END)"
+
+local function batchSamples(match, senses)
+  local hints, slots, requests, count = {}, {}, {}, 0
+  for i, s in ipairs(senses) do
+    if not s.blocks or #s.blocks == 0 then
+      local start = #requests
+      for hint in sampleHints(s.gloss) do
+        if #requests == 24 then return end
+        if not slots[hint] then hints[#hints+1] = hint; slots[hint] = #hints end
+        requests[#requests+1] = {i, slots[hint]}
+      end
+      if #requests > start then count = count + 1 end
+    end
+  end
+  -- Direct queries win for one or two senses. Pad unused parameters with
+  -- NULL to share a bounded set of statements across larger cards.
+  if count < 3 then return end
+  local width = math.ceil(#hints / 8) * 8
+  local batchQuery = batches[width]
+  if not batchQuery then
+    -- LIMIT -1 keeps this as a streaming subquery so overlapping hints
+    -- share one sorting key per row without truncating the candidate set.
+    batchQuery = corpus:prepare([[WITH hits AS (
+      SELECT zh, printf('%08X%d%016llX:%lld', length(en), rowid >= 0, rowid, rowid) AS sort_key
+      FROM examples WHERE examples MATCH ? LIMIT -1
+    ), best(ids) AS (SELECT json_array(]]
+      .. string.rep(winner, width, ",") .. [[) FROM hits)
+      SELECT h.key+1, e.blocks, e.credit FROM best CROSS JOIN json_each(best.ids) AS h
+      CROSS JOIN examples AS e WHERE e.rowid = substr(h.value, instr(h.value, ':')+1)]])
+    if not batchQuery then return end
+    batches[width] = batchQuery
+  end
+  if batchQuery:bind_values(match, table.unpack(hints, 1, width)) ~= hs.sqlite3.OK then
+    batchQuery:reset()
+    return
+  end
+  local rows = {}
+  local status = batchQuery:step()
+  while status == hs.sqlite3.ROW do
+    local row = batchQuery:get_values()
+    rows[row[1]] = row
+    status = batchQuery:step()
+  end
+  batchQuery:reset()
+  if status ~= hs.sqlite3.DONE then return end
+
+  -- Resolve by the gloss's hint order, independent of the SQL result order.
+  local picks = {}
+  for _, pair in ipairs(requests) do
+    local sense, slot = pair[1], pair[2]
+    picks[sense] = picks[sense] or rows[slot]
+  end
+  return picks
 end
 
 local function dictionaryFallback(response)
@@ -367,9 +436,18 @@ function M.build(selected, response, entries)
       seenGloss[signature(s.gloss,s.pos)] = true
     end
   end
-  for _, s in ipairs(result) do
+  local match = sampleQuery and term:find("^[A-Za-z][A-Za-z '%-]*$") and '"' .. term .. '"'
+  local picks = match and #result >= 3 and batchSamples(match, result)
+  for i, s in ipairs(result) do
     if not s.blocks or #s.blocks == 0 then
-      s.blocks, s.credit = findSample(term, s.gloss)
+      local row = picks and picks[i]
+      if row then
+        s.blocks, s.credit = hs.json.decode(row[2]), row[3]
+      elseif match and not picks then
+        s.blocks, s.credit = oneSample(match, s.gloss)
+      else
+        s.blocks = nil
+      end
       if s.blocks then s.exampleLabel = "短例句" end
     end
     if not s.usage then
