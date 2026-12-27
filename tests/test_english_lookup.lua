@@ -59,7 +59,7 @@ local ioMock = {open = function(path)
   local pos = 1
   openFiles = openFiles + 1
   return {read = function(_, n)
-    assert(n == limit + 1 or n <= 65536)
+    assert(n == limit + 1 or n <= 256 * 1024)
     if path == csv and readError then error("synthetic read failure") end
     if pos > #raw[path] then return nil end
     local bytes = raw[path]:sub(pos, pos + n - 1)
@@ -187,6 +187,11 @@ retryWith(function() raw[output] = prefix:gsub("sourceSha256", "sourceMissing") 
 retryWith(function() raw[output] = prefix:sub(1, 100) end)
 retryWith(function() readError = true end)
 retryWith(function() failHash = true end)
+-- A slow read must yield to the asynchronous builder, even with a matching digest.
+local now = 0
+hs.timer = {absoluteTime = function() now = now + 17000000; return now end}
+retryWith(function() end)
+hs.timer = nil
 lookup.refresh()
 attrs[output], raw[output] = {}, "broken"
 finish(0)

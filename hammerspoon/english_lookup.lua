@@ -49,13 +49,18 @@ local function indexDigest(file, path, source)
   end
 end
 
-local function sourceDigest(file, remaining)
+local function sourceDigest(file, remaining, checkTime)
   if remaining < 0 or remaining > maxSourceBytes or remaining % 1 ~= 0 then return end
+  -- Do not keep reading a slow source on the event loop just to skip a
+  -- background build. This check between chunks cannot interrupt a single I/O.
+  local clock = checkTime and hs.timer and hs.timer.absoluteTime
+  local deadline = clock and clock() + 16000000
   local hash = hs.hash.new("SHA256")
   while remaining > 0 do
-    local n = math.min(remaining, 65536)
+    local n = math.min(remaining, 256 * 1024)
     local chunk = file:read(n)
     if not chunk or #chunk ~= n or not hash:append(chunk) then return end
+    if clock and clock() >= deadline then return end
     remaining = remaining - n
   end
   local extra, err = file:read(1)
@@ -135,7 +140,7 @@ function M.new(directory)
     if oversized and sameVersion(oversized.source, hs.fs.attributes(config.source))
         and sameVersion(oversized.output, hs.fs.attributes(indexPath))
         and withFile(indexPath, indexDigest, config.source, oversized.source) == oversized.digest
-        and withFile(config.source, sourceDigest, oversized.source.size) == oversized.digest
+        and withFile(config.source, sourceDigest, oversized.source.size, true) == oversized.digest
         and sameVersion(oversized.source, hs.fs.attributes(config.source))
         and sameVersion(oversized.output, hs.fs.attributes(indexPath)) then
       callback(); return
