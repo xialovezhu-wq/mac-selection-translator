@@ -236,16 +236,27 @@ function M.closeCorpus()
   if corpus then corpus:close(); corpus = nil end
 end
 
-function M.localEntry(text)
+function M.localEntry(text, withSize)
   if not dictionaryQuery then return end
   local key=trim(text):lower():gsub("’","'"):gsub("%s+"," ")
-  dictionaryQuery:reset(); dictionaryQuery:bind_values(key)
-  if dictionaryQuery:step() ~= hs.sqlite3.ROW then dictionaryQuery:reset(); return end
+  dictionaryQuery:reset()
+  local bound=dictionaryQuery:bind_values(key)
+  local status=dictionaryQuery:step()
+  if status~=hs.sqlite3.ROW then
+    dictionaryQuery:reset()
+    -- BUSY or another transient error is not a confirmed dictionary miss.
+    if withSize==true and bound==hs.sqlite3.OK and status==hs.sqlite3.DONE then return nil,0 end
+    return
+  end
   local row=dictionaryQuery:get_values()
   dictionaryQuery:reset()
-  return {ok=true,engine="local_dictionary",lookupTerm=row[1],result=row[2],
+  local entry={ok=true,engine="local_dictionary",lookupTerm=row[1],result=row[2],
     lineParts=row[4] and hs.json.decode(row[4]), partsOfSpeech=hs.json.decode(row[3]) or {},partOfSpeechSource="dictionary",
     selectionKind=key:find(" ",1,true) and "phrase" or "word"}
+  if withSize==true and bound==hs.sqlite3.OK then
+    return entry,#row[1]+#row[2]+#row[3]+#(row[4] or "")
+  end
+  return entry
 end
 
 local function findSample(term, gloss)
@@ -410,7 +421,22 @@ local function lexicalSpan(tokens,term)
   end
 end
 
-local function phraseAt(tokens,first,last,selected)
+-- Keep at most 64 keys and 32 KiB of raw key/value data for this card only.
+local function cardLookup()
+  local entries,slots,bytes={},64,32768
+  return function(text)
+    local cached=entries[text]
+    if cached~=nil then return cached or nil end
+    local entry,size=M.localEntry(text,slots>0)
+    if size and #text+size<=bytes then
+      entries[text]=entry or false
+      slots,bytes=slots-1,bytes-#text-size
+    end
+    return entry
+  end
+end
+
+local function phraseAt(tokens,first,last,selected,lookup)
   for size=math.min(5,#tokens),2,-1 do
     for a=math.max(1,last-size+1),math.min(first,#tokens-size+1) do
       local parts={}
@@ -420,7 +446,7 @@ local function phraseAt(tokens,first,last,selected)
       end
       if #parts==size then
         local term=table.concat(parts," ")
-        local info=M.localEntry(term)
+        local info=lookup(term)
         if info and info.lookupTerm:lower()==term then return term,a,a+size-1,info end
       end
     end
@@ -458,7 +484,7 @@ end
 local origin={reading="阅读所学",bank="词库记录",draft="作文实写",revision="作文实改",habit="已选写法",
   practice="作文练用",coached="随课选练"}
 
-local function personalSense(selected,response,c,rowSenses)
+local function personalSense(selected,response,c,rowSenses,lookup)
   local term=(response.lookupTerm or selected):lower()
   local sentence=c.sentence or ""
   local tokens,s=wordsWithOffsets(sentence)
@@ -466,7 +492,7 @@ local function personalSense(selected,response,c,rowSenses)
   if not a then a,b=lexicalSpan(tokens,term) end
   if not a and not term:find(" ",1,true) then
     for i,t in ipairs(tokens) do
-      local info=M.localEntry(t.word)
+      local info=lookup(t.word)
       if info and info.lookupTerm:lower()==term then a,b=i,i;break end
     end
   end
@@ -477,17 +503,17 @@ local function personalSense(selected,response,c,rowSenses)
   if utf8.len(focus)>65 or focus:find("[^%a%s'-]") then specific=false;focus=selected end
   local savedForm
   if specific and focus:find(" ",1,true) and selected:lower()~=focus:lower()
-      and (c.meaning or "")=="" and not M.localEntry(focus) then
+      and (c.meaning or "")=="" and not lookup(focus) then
     savedForm=focus; focus=selected; specific=false
   end
   local fa,fb=lexicalSpan(tokens,focus)
   local phraseInfo
   if fa then a,b=fa,fb end
   if a and (not specific or focus:lower()==selected:lower()) then
-    local resolved,ra,rb,info=phraseAt(tokens,a,b,focus)
+    local resolved,ra,rb,info=phraseAt(tokens,a,b,focus,lookup)
     if info and (not specific or (c.meaning or "")=="") then focus,a,b,phraseInfo=resolved,ra,rb,info end
   end
-  local lexical=phraseInfo or M.localEntry(focus)
+  local lexical=phraseInfo or lookup(focus)
   local confirmed=specific and plainGloss(c.meaning) or nil
   local gloss=confirmed or (lexical and dictionaryFallback(lexical)[1] or {}).gloss or (rowSenses[1] or {}).gloss
   if not gloss then return end
@@ -512,10 +538,15 @@ local function personalSense(selected,response,c,rowSenses)
 end
 
 function M.withHistory(senses,selected,response,contacts,page)
+  if not page and (not contacts or not contacts[1]) then return senses end
   local base=senses or {}
   local result,used={parts=base.parts},{}
+  local lookup=M.localEntry
+  if dictionaryQuery and contacts and (contacts[2] or (contacts[1] and page and page.sentence)) then
+    lookup=cardLookup()
+  end
   for _,c in ipairs(contacts or {}) do
-    local match=personalSense(selected,response,c,base)
+    local match=personalSense(selected,response,c,base,lookup)
     if match then
       local signature=match.term:lower().."\0"..match.gloss
       if not used[signature] then
@@ -529,7 +560,7 @@ function M.withHistory(senses,selected,response,contacts,page)
     table.insert(result,1,{gloss=heading,term=page.form,usage={en=page.form},origin="当前课页词块",
       source=page.sentence,blocks=page.blocks,exampleLabel="当前原句节选",focusIndex=page.focusIndex})
   elseif page and page.sentence then
-    local current=personalSense(selected,response,{form="",kind="draft",day="",sentence=page.sentence,id=0},base)
+    local current=personalSense(selected,response,{form="",kind="draft",day="",sentence=page.sentence,id=0},base,lookup)
     if current then
       current.origin=page.origin or "当前课页";current.exampleLabel="当前原句节选"
       table.insert(result,1,current)
