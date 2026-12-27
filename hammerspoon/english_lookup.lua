@@ -6,12 +6,12 @@ local function sameVersion(a, b)
     and a.change == b.change and a.dev == b.dev and a.ino == b.ino
 end
 
-local function readJSON(path)
+local function readJSON(path, decode)
   local file = io.open(path, "r")
   if not file then return nil end
   local raw = file:read(maxBytes + 1); file:close()
   if not raw or #raw > maxBytes then return nil end
-  local ok, data = pcall(hs.json.decode, raw)
+  local ok, data = pcall(decode or hs.json.decode, raw)
   return ok and data or nil
 end
 
@@ -20,10 +20,55 @@ function M.normalize(text)
     :gsub("%s+$", ""):gsub("%s+", " ")
 end
 
+-- LuaSkin's conversion of many nested arrays/dictionaries gets progressively
+-- slower. Batch only the compact v1 format emitted by build_english_index.py.
+-- A delimiter is a candidate, never a parser: the native decoder must accept
+-- every whole batch, and every boundary must agree with the unique key count.
+local batchKeys = 8
+local function decodeBatches(raw)
+  if #raw < 4096 or raw:sub(-4) ~= "}]}}" then return end
+  local _, header, keys = raw:find(',"keys":(%d+),"entries":{')
+  keys = tonumber(keys)
+  if not header or keys < 32 then return end
+
+  -- A field ending in }], looks like a key boundary. Check the total before
+  -- copying slices so a late stray marker cannot cause two full conversions.
+  local ends, cursor = {}, header + 1
+  for n = 1, keys do
+    local boundary = raw:find('}],"', cursor, true)
+    if (boundary == nil) ~= (n == keys) then return end
+    if n % batchKeys == 0 or not boundary then
+      ends[#ends+1] = boundary and boundary + 1 or #raw - 2
+    end
+    cursor = boundary and boundary + 3 or #raw
+  end
+
+  local index = hs.json.decode(raw:sub(1, header) .. "}}")
+  if index.schemaVersion ~= 1 or index.keys ~= keys then return end
+  local entries, first, count = {}, header + 1, 0
+  for i, last in ipairs(ends) do
+    local group = hs.json.decode("{" .. raw:sub(first, last) .. "}")
+    for key, matches in pairs(group) do
+      if entries[key] or type(matches) ~= "table" or not matches[1] then return end
+      entries[key], count = matches, count + 1
+    end
+    if count ~= math.min(i * batchKeys, keys) then return end
+    first = last + 2
+  end
+  index.entries = entries
+  return index
+end
+
+local function decodeIndex(raw)
+  local ok, index = pcall(decodeBatches, raw)
+  if ok and index then return index end
+  return hs.json.decode(raw)
+end
+
 function M.new(directory)
   local indexPath = directory .. "/english-index.json"
   local config = readJSON(directory .. "/english-source.json")
-  local index, watcher, task, pending, dirty = readJSON(indexPath), nil, nil, {}, false
+  local index, watcher, task, pending, dirty = readJSON(indexPath, decodeIndex), nil, nil, {}, false
   local stopped = false
   local oversized, sourceRevision = nil, 0
   local obj = {}
@@ -54,7 +99,7 @@ function M.new(directory)
           oversized = {source = before, output = output}
         end
       else
-        index = code == 0 and readJSON(indexPath) or nil
+        index = code == 0 and readJSON(indexPath, decodeIndex) or nil
       end
       dirty = false
       local callbacks = pending; pending = {}
