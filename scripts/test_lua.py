@@ -6,12 +6,15 @@ import subprocess
 import sys
 
 
+TESTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests")
 SUITES = {
-    "test_logic.lua": "Logic tests passed",
-    "test_speech_logic.lua": "Speech queue assertions passed",
+    "test_logic.lua": r"Logic tests passed: [1-9][0-9]*",
+    "test_speech_logic.lua": r"Speech queue assertions passed: [1-9][0-9]*",
 }
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = [os.path.join(ROOT, "tests", name) for name in SUITES]
+# Only explicitly reviewed pure suites may run inside the desktop host.
+if os.path.isfile(os.path.join(TESTS, "test_english_lookup.lua")):
+    SUITES["test_english_lookup.lua"] = r"English index refresh tests passed"
+FILES = [os.path.join(TESTS, name) for name in SUITES]
 
 
 def run(*args):
@@ -47,5 +50,5 @@ if __name__ == "__main__":
     if result.returncode:
         raise SystemExit(result.returncode)
     for name, report in SUITES.items():
-        if not re.search(rf"^{re.escape(report)}: [1-9][0-9]*$", result.stdout, re.MULTILINE):
+        if not re.search(rf"^{report}$", result.stdout, re.MULTILINE):
             raise SystemExit(f"No successful assertion report from {name}")
