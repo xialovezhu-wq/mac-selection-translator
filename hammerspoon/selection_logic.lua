@@ -1,10 +1,16 @@
 local M = {}
 
+-- Lua's locale-dependent %s can match 0xA0 inside a UTF-8 character.
+local function trimEnd(text)
+  if not text:find("^[ \t-\r]", -1) then return text end
+  if text:find("^[^ \t-\r]", -2) then return text:sub(1, -2) end
+  -- Only start a candidate match at the first byte of a whitespace run.
+  return (text:gsub("%f[ \t-\r][ \t-\r]+$", ""))
+end
+
 function M.trim(text)
   if type(text) ~= "string" then return nil end
-  text = text:gsub("^%s+", "")
-  -- Scan back from the end once, without retrying internal whitespace runs.
-  if text:find("^%s", -1) then text = text:match("^(.*%S)") end
+  text = trimEnd(text:gsub("^[ \t-\r]+", ""))
   if text == "" or text:find("%z") then return nil end
   local count = utf8.len(text)
   if not count or count > 2048 then return nil end
@@ -20,7 +26,7 @@ end
 
 function M.looksLikeSentence(text)
   local words = {}
-  for word in text:gmatch("%S+") do words[#words + 1] = word end
+  for word in text:gmatch("[^ \t-\r]+") do words[#words + 1] = word end
   if #words <= 1 then return false end
   if text:find("[.!?。！？]") or #words >= 5 then return true end
   local first = words[1]:lower()
@@ -44,7 +50,7 @@ function M.wrap(text, cells)
       for _, cp in utf8.codes(token) do append(utf8.char(cp)) end
     else
       if width + n > cells and line ~= "" then
-        lines[#lines + 1] = line:gsub("%s+$", "")
+        lines[#lines + 1] = trimEnd(line)
         line, width = "", 0
       end
       if line ~= "" or token ~= " " then line, width = line .. token, width + n end
@@ -52,8 +58,8 @@ function M.wrap(text, cells)
   end
   text = text:gsub(" %| ", "\n")
   for paragraph in (text .. "\n"):gmatch("(.-)\n") do
-    for token in paragraph:gmatch("%S+%s*") do append(token) end
-    lines[#lines + 1] = line:gsub("%s+$", "")
+    for token in paragraph:gmatch("[^ \t-\r]+[ \t-\r]*") do append(token) end
+    lines[#lines + 1] = trimEnd(line)
     line, width = "", 0
   end
   return lines
