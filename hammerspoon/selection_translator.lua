@@ -5,6 +5,7 @@ local speechModule = require("selection_speech")
 local personal
 local hotkeys, canvas, tap, appWatcher = {}, nil, nil, nil
 local helper, helperTask, timeoutTimer, loadingTimer, closeTimer, warmTask
+local reuseDictionaryHelper, session
 local generation, running, panelData = 0, false, nil
 local speech, settingsHotkey
 local cache = logic.cache(128, 300)
@@ -24,13 +25,24 @@ local function remember(entry)
   while #history > 40 do table.remove(history, 1) end
 end
 
+local function closeSession(s)
+  if not s or session ~= s then return end
+  session = nil
+  stopTimer(s.timer)
+  if warmTask == s.task then warmTask = nil end
+  local task = s.task
+  s.task, s.pending, s.buffer = nil, nil, nil
+  if task:isRunning() then task:terminate() end
+end
+
 local function cancelRequest()
   generation = generation + 1
   stopTimer(timeoutTimer); stopTimer(loadingTimer)
   timeoutTimer, loadingTimer = nil, nil
   if helperTask then
     local task = helperTask; helperTask = nil
-    task:setCallback(nil):terminate()
+    if session and session.task == task then closeSession(session)
+    else task:setCallback(nil):terminate() end
   end
 end
 
@@ -208,11 +220,95 @@ local function renderResponse(selection, response, start, captureMs, ticket, mou
   end)
 end
 
+-- Streaming tasks have no input queue. Only write after a complete reply,
+-- and retire the entire process if an outstanding request is cancelled.
+local function sendFrame(s, input)
+  if not s.task:isRunning() then return false end
+  local ok, sent = pcall(s.task.setInput, s.task, input .. "\n")
+  return ok and sent
+end
+
+local function startSession()
+  local s = {buffer = ""}
+  local function failed()
+    if session ~= s then return false end
+    local pending = s.pending
+    if not s.handshake then reuseDictionaryHelper = false end
+    closeSession(s)
+    if pending then pending(1, "") end
+    return false
+  end
+  local function stream(task, output)
+    if session ~= s or task ~= s.task then return false end
+    if not output or output == "" then return true end
+    if (s.ready and not s.pending) or #s.buffer + #output > 1024 * 1024 then return failed() end
+    s.buffer = s.buffer .. output
+    local eol = s.buffer:find("\n", 1, true)
+    if not eol then return true end
+    if eol ~= #s.buffer then return failed() end
+    local line = s.buffer:sub(1, -2)
+    s.buffer = ""
+    local ok, response = pcall(hs.json.decode, line)
+    if not ok or type(response) ~= "table" then return failed() end
+    if not s.handshake then
+      if response.ready ~= "word-session-v1" then return failed() end
+      s.handshake = true
+      if not sendFrame(s, '{"text":"hello"}') then return failed() end
+      return true
+    end
+    if type(response.ok) ~= "boolean" or (response.ok and type(response.result) ~= "string") then
+      return failed()
+    end
+    if warmTask == task then warmTask = nil end
+    local pending = s.pending
+    s.pending, s.ready = nil, true
+    stopTimer(s.timer)
+    local idle
+    idle = hs.timer.doAfter(30, function()
+      if s.timer == idle then closeSession(s) end
+    end)
+    s.timer = idle
+    if pending then pending(0, line) end
+    return true
+  end
+  s.task = hs.task.new(helper, failed, stream, {"--word-session"})
+  if not s.task then return false end
+  session, warmTask = s, s.task
+  s.timer = hs.timer.doAfter(3, function()
+    if session == s and not s.ready then failed() end
+  end)
+  if not s.task:start() then return failed() end
+  return true
+end
+
+local function startOneShot(input, callback)
+  local task = hs.task.new(helper, callback, {"--input-bytes", tostring(#input)})
+  return task and task:setInput(input):start()
+end
+
 local function startDictionaryTask(request, callback)
   local input = hs.json.encode(request)
   if not input then return nil end
-  local task = hs.task.new(helper, callback, {"--input-bytes", tostring(#input)})
-  return task and task:setInput(input):start()
+  if reuseDictionaryHelper and request.forceSentence == false
+      and request.text:match("^[A-Za-z][A-Za-z'-]*$") then
+    if not session and not warmTask then startSession() end
+    local s = session
+    if s and s.ready and not s.pending then
+      stopTimer(s.timer)
+      s.timer = nil
+      s.pending = function(code, line)
+        -- Keep the original generation and deadline for a single fallback.
+        if code ~= 0 then
+          helperTask = startOneShot(input, callback)
+          if helperTask then return end
+        end
+        callback(code, line)
+      end
+      if sendFrame(s, input) then return s.task end
+      closeSession(s)
+    end
+  end
+  return startOneShot(input, callback)
 end
 
 local function translateOffline(selection, start, captureMs, ticket, mouse)
@@ -403,7 +499,11 @@ function M.start(options)
   personal = englishLookup.new(hs.configdir .. "/mac-selection-translator")
   running = true
   -- Warm framework pages using synthetic text; no speech and no user selection.
-  warmTask = startDictionaryTask({text = "hello"}, function() warmTask = nil end)
+  reuseDictionaryHelper = options.reuseDictionaryHelper == true
+  if not reuseDictionaryHelper or not startSession() then
+    reuseDictionaryHelper = false
+    warmTask = startDictionaryTask({text = "hello"}, function() warmTask = nil end)
+  end
   return true
 end
 
@@ -416,6 +516,7 @@ function M.stop()
   if tap then tap:stop(); tap = nil end
   if speech then speech.dispose(); speech = nil end
   if settingsHotkey then settingsHotkey:delete(); settingsHotkey=nil end
+  closeSession(session)
   if warmTask then warmTask:setCallback(nil):terminate(); warmTask = nil end
   if personal then personal.stop(); personal = nil end
   cache.clear()
