@@ -7,6 +7,22 @@ case "$(uname -m)" in
   x86_64) build_target=x86_64-apple-macosx15.0 ;;
   *) echo "Unsupported architecture" >&2; exit 1 ;;
 esac
+
+# Speech has its own output tree. Use MAC_SELECTION_BUILD_JOBS=1 on constrained hosts.
+case "${MAC_SELECTION_BUILD_JOBS:-2}" in
+  1) speech_pid= ;;
+  2)
+    bash "$project_dir/scripts/build_speech.sh" &
+    speech_pid=$!
+    # Drain the writer even if a foreground build fails or the script is stopped.
+    trap 'wait "$speech_pid" || :' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    ;;
+  *) echo "MAC_SELECTION_BUILD_JOBS must be 1 or 2" >&2; exit 2 ;;
+esac
+
 xcrun swiftc -O -parse-as-library -target "$build_target" \
   "$project_dir/src/DictionaryHelper.swift" -o "$project_dir/build/dictionary-helper"
 codesign --force --sign - "$project_dir/build/dictionary-helper"
@@ -29,4 +45,9 @@ cat > "$preparation_app/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --sign - "$preparation_app"
 echo "Built $preparation_app"
-bash "$project_dir/scripts/build_speech.sh"
+if [[ -n "$speech_pid" ]]; then
+  wait "$speech_pid"
+  trap - EXIT
+else
+  bash "$project_dir/scripts/build_speech.sh"
+fi
