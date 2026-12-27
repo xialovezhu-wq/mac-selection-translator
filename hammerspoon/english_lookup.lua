@@ -16,10 +16,11 @@ local function readJSON(path)
 end
 
 function M.normalize(text)
-  text = text:lower():gsub("’", "'"):gsub("‘", "'"):gsub("^%s+", "")
-  -- Scan back from the end once, without retrying internal whitespace runs.
-  if text:find("^%s", -1) then text = text:match("^(.*%S)") end
-  return text:gsub("%s+", " ")
+  -- Collapse runs before case folding. Locale-aware lower() and %s can damage UTF-8.
+  local key, runs = text:gsub("^[ \t-\r]+", ""):gsub("[ \t-\r]+", " ")
+  if key:byte(-1) == 32 then key, runs = key:sub(1, -2), runs - 1 end
+  if not key:find("[\128-\255]") then return key:lower(), runs end
+  return key:gsub("[A-Z]+", string.lower):gsub("’", "'"):gsub("‘", "'"), runs
 end
 
 function M.new(directory)
