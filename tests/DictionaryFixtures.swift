@@ -41,3 +41,22 @@ func DCSCopyTextDefinition(_ dictionary: DCSDictionary?, _ text: CFString, _ ran
     guard let entry = entries[(text as String).lowercased()] else { return nil }
     return .passRetained(entry as CFString)
 }
+
+// This fixture target shadows just the installed model. The production helper
+// still decides whether the output counts as Chinese and builds the response.
+struct LanguageAvailability {
+    enum Status { case installed, supported, unsupported }
+    func status(from: Locale.Language, to: Locale.Language) async -> Status { .installed }
+}
+
+struct TranslationSession {
+    let installedSource: Locale.Language
+    let target: Locale.Language
+    struct Response { let targetText: String }
+
+    func translate(_ text: String) async throws -> Response {
+        let translations = ["hello": "你好", "surveying": "测绘",
+                            "quuxnotarealword": "音译词", "casefold": "CASEFOLD"]
+        return Response(targetText: translations[text] ?? text)
+    }
+}

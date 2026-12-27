@@ -25,6 +25,22 @@ class HelperTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.health = read_health()
+        cls.fixture = None
+
+    @classmethod
+    def fixture_helper(cls):
+        if (cls.health["dictionaryChinese"] == "available" and os.environ.get("CI") != "true"
+                and os.environ.get("ALWAYS_TEST_DICTIONARY_FIXTURE") != "1"):
+            return None
+        if cls.fixture is None:
+            directory = tempfile.TemporaryDirectory()
+            cls.addClassCleanup(directory.cleanup)
+            helper = Path(directory.name) / "fixture-helper"
+            subprocess.run(["xcrun", "swiftc", "-parse-as-library", "src/DictionaryHelper.swift",
+                            "tests/DictionaryFixtures.swift", "-o", str(helper)],
+                           cwd=PROJECT, check=True, timeout=90)
+            cls.fixture = helper
+        return cls.fixture
 
     def check_dictionary(self, helper):
         # Reuse exact inputs only within one pass over this executable.
@@ -76,31 +92,26 @@ class HelperTests(unittest.TestCase):
         self.check_dictionary(HELPER)
 
     def test_dictionary_parser_with_synthetic_entries(self):
-        if self.health["dictionaryChinese"] == "available":
-            if os.environ.get("CI") != "true" and os.environ.get("ALWAYS_TEST_DICTIONARY_FIXTURE") != "1":
-                self.skipTest("Native matrix active. ALWAYS_TEST_DICTIONARY_FIXTURE=1 runs both.")
-        else:
+        helper = self.fixture_helper()
+        if helper is None:
+            self.skipTest("Native matrix active. ALWAYS_TEST_DICTIONARY_FIXTURE=1 runs both.")
+        if self.health["dictionaryChinese"] != "available":
             self.check_translation(query("hello"), kind="word")
-        with tempfile.TemporaryDirectory() as directory:
-            helper = Path(directory) / "fixture-helper"
-            subprocess.run(["xcrun", "swiftc", "-parse-as-library", "src/DictionaryHelper.swift",
-                            "tests/DictionaryFixtures.swift", "-o", str(helper)],
-                           cwd=PROJECT, check=True, timeout=90)
-            self.check_dictionary(helper)
-            for text, gloss, tags in [("survey", "调查", ["名词"]),
-                                      ("record", "记录", ["名词", "及物动词"]),
-                                      ("Appendix A. Glossary", "术语表", ["名词"]),
-                                      ("proper noun", "专有名词", ["名词"])]:
-                with self.subTest(heading=text):
-                    entry = query(text, helper)
-                    self.assertTrue(entry["ok"], entry)
-                    self.assertEqual(entry.get("engine"), "apple_dictionary", entry)
-                    self.assertEqual(entry["lookupTerm"], text)
-                    self.assertEqual(entry["result"], gloss)
-                    self.assertEqual(entry["partsOfSpeech"], tags)
-                    self.assertEqual(entry["partOfSpeechSource"], "dictionary")
-            # A range covering only "survey" must not masquerade as an inflection.
-            self.check_translation(query("surveying", helper), kind="word", unknown=True)
+        self.check_dictionary(helper)
+        for text, gloss, tags in [("survey", "调查", ["名词"]),
+                                  ("record", "记录", ["名词", "及物动词"]),
+                                  ("Appendix A. Glossary", "术语表", ["名词"]),
+                                  ("proper noun", "专有名词", ["名词"])]:
+            with self.subTest(heading=text):
+                entry = query(text, helper)
+                self.assertTrue(entry["ok"], entry)
+                self.assertEqual(entry.get("engine"), "apple_dictionary", entry)
+                self.assertEqual(entry["lookupTerm"], text)
+                self.assertEqual(entry["result"], gloss)
+                self.assertEqual(entry["partsOfSpeech"], tags)
+                self.assertEqual(entry["partOfSpeechSource"], "dictionary")
+        # A range covering only "survey" must not masquerade as an inflection.
+        self.check_translation(query("surveying", helper), kind="word", unknown=True)
 
     def check_translation(self, result, *, kind, unknown=False):
         self.assertNotIn("lookupTerm", result)
@@ -153,7 +164,28 @@ class HelperTests(unittest.TestCase):
 
     def test_unknown_word_does_not_crash_dictionary_services(self):
         # Translation may transliterate a name. It must not invent a dictionary hit.
-        self.check_translation(query("quuxnotarealword"), kind="word", unknown=True)
+        for helper in (HELPER, self.fixture_helper()):
+            if helper is None:
+                continue
+            with self.subTest(helper=helper.name):
+                reply = query("quuxnotarealword", helper)
+                if helper != HELPER and self.health["sentenceTranslation"] != "requires_macos_26":
+                    self.assertIs(reply["ok"], True)
+                    self.assertEqual(reply["result"], "音译词")
+                    self.assertNotIn("error", reply)
+                self.check_translation(reply, kind="word", unknown=True)
+
+    def test_english_echo_is_not_a_translation(self):
+        helper = self.fixture_helper()
+        if helper is None or self.health["sentenceTranslation"] == "requires_macos_26":
+            self.skipTest("Requires the synthetic translator and the macOS 26 translation path")
+        for text in ("non-han", "casefold"):
+            with self.subTest(text=text):
+                reply = query(text, helper)
+                self.assertIs(reply["ok"], False)
+                self.assertEqual(reply["error"], "no_chinese_translation")
+                for field in ("lookupTerm", "result", "engine"):
+                    self.assertNotIn(field, reply)
 
     def test_empty_null_and_oversize_are_rejected(self):
         for text in ["", " \n\t", "hello\x00", "x" * 2049, "😀" * 1025]:
