@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "run": {"type": "string"},
+    "replies_before_eof": {"type": "boolean"}
+  },
+  "required": ["run", "replies_before_eof"],
+  "additionalProperties": false
+}
