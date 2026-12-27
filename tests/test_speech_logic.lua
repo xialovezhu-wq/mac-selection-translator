@@ -109,6 +109,7 @@ jobs[4].event({requestId=jobs[4].request.requestId,event="started"})
 jobs[4].exit(0)
 check(q.status().phase=="stopped" and #jobs==4,"Module stop invalidates late callbacks")
 check(q.submit("responses",settings)==false,"Disposed controller cannot restart")
+check(states[1] and states[1].phase=="waiting","Pending state published to the adapter")
 for _,state in ipairs(states)do check(state.text==nil and state.selection==nil,"Status excludes selection text") end
 local p,warning=logic.preferences({englishAccent="en-GB",voiceByLanguage={['en-GB']=settings.voiceIdentifier},rate=.5,userConfirmed=true})
 check(p.englishAccent=="en-GB" and p.voiceByLanguage['en-GB']==settings.voiceIdentifier and p.userConfirmed,"Explicit preference retained")

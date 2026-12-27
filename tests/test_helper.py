@@ -1,106 +1,133 @@
 import json
+import os
+import shlex
 import subprocess
+import tempfile
 import unittest
-import re
+from functools import lru_cache
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
 HELPER = PROJECT / "build/dictionary-helper"
 
 
-def query(text):
-    result = subprocess.run([str(HELPER)], input=json.dumps({"text": text}),
+def query(text, helper=HELPER, **options):
+    result = subprocess.run([str(helper)], input=json.dumps({"text": text, **options}),
                             text=True, capture_output=True, timeout=10, check=True)
     return json.loads(result.stdout)
 
 
 class HelperTests(unittest.TestCase):
-    def test_installed_bilingual_dictionary(self):
+    @classmethod
+    def setUpClass(cls):
+        cls.health = json.loads(subprocess.check_output([str(HELPER), "--health"], timeout=10))
+
+    def check_dictionary(self, helper):
+        # Reuse exact inputs only within one pass over this executable.
+        @lru_cache(maxsize=None)
+        def lookup(text):
+            result = query(text, helper)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["engine"], "apple_dictionary")
+            self.assertRegex(result["result"], r"[\u3400-\u9fff]")
+            self.assertNotRegex(result["result"], "[A-Za-z]")
+            return result
+
         for word in ["hello", "performance", "response", "beautiful", "mouse"]:
             with self.subTest(word=word):
-                result = query(word)
-                self.assertTrue(result["ok"])
-                self.assertEqual(result["engine"], "apple_dictionary")
-                self.assertTrue(any("\u3400" <= char <= "\u9fff" for char in result["result"]))
-                self.assertIsNone(re.search("[A-Za-z]", result["result"]))
-
-    def test_trim_preserves_identity(self):
-        self.assertEqual(query("  hello\n")["result"], query("hello")["result"])
-
-    def test_inflected_words_keep_native_dictionary_canonical_entries(self):
+                lookup(word)
         for selected, canonical in [("idealists", "idealist"), ("Idealists", "idealist"),
-                                    ("students", "student"), ("studies", "study"), ("boxes", "box")]:
+                                    ("students", "student"), ("studies", "study"), ("boxes", "box"),
+                                    ("children", "child"), ("went", "go")]:
             with self.subTest(selected=selected):
-                result = query(selected)
-                self.assertTrue(result["ok"], result)
-                self.assertEqual(result["engine"], "apple_dictionary")
+                result = lookup(selected)
                 self.assertEqual(result["lookupTerm"].lower(), canonical)
-                self.assertEqual(result["result"], query(canonical)["result"])
-                self.assertIsNone(re.search("[A-Za-z]", result["result"]))
-        self.assertIn("理想主义者", query("idealists")["result"])
-
-    def test_dictionary_parts_of_speech_are_present(self):
+                self.assertEqual(result["result"], lookup(canonical)["result"])
         for word, expected in [("idealists", "名词"), ("beautiful", "形容词"),
                                ("quickly", "副词"), ("students", "名词")]:
-            with self.subTest(word=word):
-                result = query(word)
-                self.assertTrue(result["ok"], result)
+            with self.subTest(pos=word):
+                result = lookup(word)
                 self.assertIn(expected, result["partsOfSpeech"])
                 self.assertEqual(result["partOfSpeechSource"], "dictionary")
                 self.assertEqual(result["selectionKind"], "word")
-
-    def test_word_edge_punctuation_keeps_inflection_and_part_of_speech(self):
-        for word in ["idealists,", "“idealists”", "(idealists)"]:
-            with self.subTest(word=word):
-                result = query(word)
-                self.assertTrue(result["ok"], result)
+        for word in ["idealists", "idealists,", "“idealists”", "(idealists)"]:
+            with self.subTest(punctuation=word):
+                result = lookup(word)
                 self.assertEqual(result["lookupTerm"], "idealist")
                 self.assertIn("名词", result["partsOfSpeech"])
                 self.assertIn("理想主义者", result["result"])
+        self.assertEqual(lookup("  hello\n")["result"], lookup("hello")["result"])
+        self.check_translation(query("hello", helper, forceSentence=True), kind="sentence")
 
-    def test_installed_sentence_engine_translates_entire_multi_sentence_selection(self):
-        health = json.loads(subprocess.run([str(HELPER), "--health"], text=True,
-                                          capture_output=True, timeout=10, check=True).stdout)
-        if health["sentenceTranslation"] != "installed":
-            self.skipTest("Apple English-Chinese language packs have not been prepared")
-        text = "She studies English every morning. She wants to become a teacher."
-        result = query(text)
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(result["engine"], "apple_translation")
-        self.assertEqual(result["selectionKind"], "sentence")
-        self.assertIn("英语", result["result"])
-        self.assertTrue("老师" in result["result"] or "教师" in result["result"])
+    def test_installed_bilingual_dictionary(self):
+        if self.health["dictionaryChinese"] == "unavailable":
+            raw = subprocess.check_output(["xcrun", "swift", str(PROJECT / "tests/ProbeDictionary.swift")],
+                                          text=True, timeout=60)
+            self.assertEqual(raw.strip(), "unavailable", "Apple has Chinese entries but the helper rejected them")
+            self.assertNotEqual(os.environ.get("REQUIRE_NATIVE_DICTIONARY"), "1",
+                                "The required English-Chinese dictionary is unavailable")
+            self.skipTest("No native English-Chinese entries. REQUIRE_NATIVE_DICTIONARY=1 makes this fatal.")
+        self.assertEqual(self.health["dictionaryChinese"], "available")
+        self.check_dictionary(HELPER)
 
-    def test_sentence_punctuation_does_not_make_a_partial_word_definition(self):
-        result = query("Idealists hope to improve the world.")
+    def test_dictionary_parser_with_synthetic_entries(self):
+        if self.health["dictionaryChinese"] == "available":
+            if os.environ.get("ALWAYS_TEST_DICTIONARY_FIXTURE") != "1":
+                self.skipTest("Native matrix active. ALWAYS_TEST_DICTIONARY_FIXTURE=1 runs both.")
+        else:
+            self.check_translation(query("hello"), kind="word")
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / "fixture-helper"
+            subprocess.run(["xcrun", "swiftc", "-parse-as-library", "src/DictionaryHelper.swift",
+                            "tests/DictionaryFixtures.swift", "-o", str(helper)],
+                           cwd=PROJECT, check=True, timeout=90)
+            self.check_dictionary(helper)
+
+    def check_translation(self, result, *, kind, unknown=False):
+        self.assertNotIn("lookupTerm", result)
         if result["ok"]:
             self.assertEqual(result["engine"], "apple_translation")
-            self.assertIn("世界", result["result"])
+            self.assertEqual(result["selectionKind"], kind)
+            self.assertRegex(result["result"], r"[\u3400-\u9fff]")
+            return result["result"]
+        self.assertNotIn("engine", result)
+        if unknown and self.health["sentenceTranslation"] == "installed":
+            self.assertIn(result["error"], ["translation_failed", "no_chinese_translation"])
+        else:
+            expected = {"requires_macos_26": "dictionary_miss", "not_downloaded": "language_pack_missing",
+                        "unsupported": "language_pack_missing"}
+            self.assertIn(self.health["sentenceTranslation"], expected, result)
+            self.assertEqual(result["error"], expected[self.health["sentenceTranslation"]])
 
-    def test_explicit_sentence_mode_always_uses_translation(self):
-        p = subprocess.run([str(HELPER)], input=json.dumps({"text": "I love you", "forceSentence": True}),
-                           text=True, capture_output=True, timeout=10, check=True)
-        result = json.loads(p.stdout)
-        if result["ok"]:
-            self.assertEqual(result["engine"], "apple_translation")
-            self.assertEqual(result["result"], "我爱你")
+    def test_complete_sentence_translation(self):
+        cases = [
+            ("She studies English every morning. She wants to become a teacher.", False, ["英语", "老师|教师"]),
+            ("Idealists hope to improve the world.", False, ["世界"]),
+            ("A beautiful mouse reads the newspaper.", False, ["报"]),
+            ("I love you", True, ["^我爱你$"]),
+        ]
+        for text, force, patterns in cases:
+            with self.subTest(text=text):
+                result = query(text, forceSentence=True) if force else query(text)
+                translation = self.check_translation(result, kind="sentence")
+                if translation is not None:
+                    for pattern in patterns:
+                        self.assertRegex(translation, pattern)
 
-    def test_inflection_references_resolve_to_chinese_glosses(self):
-        for selected, canonical in [("children", "child"), ("went", "go")]:
-            with self.subTest(selected=selected):
-                result = query(selected)
-                self.assertTrue(result["ok"], result)
-                self.assertEqual(result["lookupTerm"], canonical)
-                self.assertEqual(result["result"], query(canonical)["result"])
-
-    def test_hyphenated_selection_cannot_fall_back_to_its_first_part(self):
-        result = query("hello-world")
-        if result["ok"]:
-            self.assertEqual(result["engine"], "apple_translation")
+    def test_selection_cannot_collapse_to_a_different_word(self):
+        for text, kind in [("hello-world", "word"), ("look up", "sentence")]:
+            with self.subTest(text=text):
+                result = query(text)
+                if result.get("engine") == "apple_dictionary":
+                    self.assertTrue(result["ok"])
+                    self.assertEqual(result["lookupTerm"].lower(), text)
+                    self.assertRegex(result["result"], r"[\u3400-\u9fff]")
+                else:
+                    self.check_translation(result, kind=kind)
 
     def test_unknown_word_does_not_crash_dictionary_services(self):
-        result = query("quuxnotarealword")
-        self.assertFalse(result["ok"])
+        # Translation may transliterate a name. It must not invent a dictionary hit.
+        self.check_translation(query("quuxnotarealword"), kind="word", unknown=True)
 
     def test_empty_null_and_oversize_are_rejected(self):
         for text in ["", " \n\t", "hello\x00", "x" * 2049, "😀" * 1025]:
@@ -109,28 +136,19 @@ class HelperTests(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["error"], "invalid_selection")
 
-    def test_sentence_does_not_return_first_words_definition(self):
-        result = query("A beautiful mouse reads the newspaper.")
-        if result["ok"]:
-            self.assertEqual(result["engine"], "apple_translation")
-        else:
-            self.assertIn(result["error"], ["language_pack_missing", "dictionary_miss", "translation_failed"])
-
-    def test_dictionary_cannot_merge_distinct_words(self):
-        result = query("look up")
-        if result["ok"]:
-            self.assertEqual(result["engine"], "apple_translation")
-
     def test_selected_commands_are_inert(self):
-        sentinel = PROJECT / "tests/SHELL_MUST_NOT_RUN"
-        self.assertFalse(sentinel.exists())
-        query(f'"; $(touch {sentinel}); echo "')
-        self.assertFalse(sentinel.exists())
+        with tempfile.TemporaryDirectory() as directory:
+            sentinel = Path(directory) / "SHELL_MUST_NOT_RUN"
+            result = query(f'"; $(touch {shlex.quote(str(sentinel))}); echo "')
+            self.assertFalse(sentinel.exists())
+            self.check_translation(result, kind="sentence", unknown=True)
 
     def test_malformed_json(self):
         p = subprocess.run([str(HELPER)], input="{broken", text=True,
                            capture_output=True, timeout=10, check=True)
-        self.assertEqual(json.loads(p.stdout)["error"], "invalid_request")
+        result = json.loads(p.stdout)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "invalid_request")
 
 
 if __name__ == "__main__":
