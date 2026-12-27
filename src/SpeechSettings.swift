@@ -1,4 +1,7 @@
+#if !HEADLESS_SPEECH_SETTINGS
 import AppKit
+#endif
+import CoreGraphics
 import Foundation
 
 struct SpeechPreferences: Codable {
