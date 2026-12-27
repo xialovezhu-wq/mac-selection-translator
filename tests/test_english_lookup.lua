@@ -16,13 +16,13 @@ local hs = {
   end},
   pathwatcher = {new = function(_, callback)
     changed = callback
-    return {start = function(self) return self end}
+    return {start = function(self) return self end, stop = function() end}
   end},
   task = {new = function(_, callback)
     return {start = function()
       starts, finish = starts + 1, callback
       return not failStart
-    end}
+    end, setCallback = function(self) return self end, terminate = function() end}
   end},
 }
 -- A deterministic hash double distinguishes equal-length content without real I/O.
@@ -200,6 +200,120 @@ local attempts = starts
 ensure()
 assert(starts == attempts + 1)
 finish(1)
+assert(openFiles == 0)
+
+-- Ordinary readable indexes. Use two different CSV contents with identical
+-- source size and timestamps. The existing hash double distinguishes them.
+local alternate = string.rep("b", 123)
+local nativeDecode, hash, hashes = hs.json.decode, hs.hash, 0
+hs.json.decode = function(value)
+  if value ~= "a" and value ~= "b" then return nativeDecode(value) end
+  local data = nativeDecode("good")
+  data.sourceSha256 = value:rep(64)
+  data.entries.test = value
+  return data
+end
+local newHash = hash.new
+hash.new = function(...) hashes = hashes + 1; return newHash(...) end
+local function version(ino, change)
+  return {size = 123, modification = 7, change = change or 7, dev = 1, ino = ino, mode = "file"}
+end
+attrs[csv], attrs[output] = version(11), version(12)
+attrs[output].size = 1
+raw[csv], raw[output] = alternate, "a"
+local baseline = starts
+lookup = module.new("/mock")
+assert(starts == baseline + 1 and not lookup.lookup("test"))
+raw[output] = "b"
+finish(0)
+assert(lookup.lookup("test") == "b" and hashes == 2)
+baseline = starts
+for _ = 1, 12 do ensure(); assert(lookup.lookup("test") == "b" and lookup.status().ready) end
+changed({csv .. ".tmp"})
+assert(hashes == 2 and starts == baseline)
+for _ = 1, 12 do changed({csv}) end
+assert(starts == baseline and hashes == 14)
+attrs[csv] = version(21)
+changed({csv}) -- Same content replaced atomically.
+assert(lookup.status().ready and starts == baseline and hashes == 15)
+for _, flag in ipairs({"mustScanSubDirs", "kernelDropped", "userDropped", "eventIdsWrapped"}) do
+  changed({"/mock"}, {{[flag] = true}})
+end
+assert(starts == baseline and hashes == 19)
+
+-- A missing event is still caught by a changed inode or status timestamp.
+attrs[csv] = version(22)
+assert(not lookup.lookup("test"))
+ensure(); finish(0)
+attrs[csv] = version(22, 8)
+assert(not lookup.status().ready)
+ensure(); finish(0)
+assert(starts == baseline + 2 and lookup.lookup("test") == "b")
+attrs[output] = version(14)
+attrs[output].size = 1
+changed({csv})
+assert(starts == baseline + 3 and not lookup.lookup("test"))
+finish(0)
+raw[csv] = original
+changed({"/mock"}, {{userDropped = true}})
+assert(starts == baseline + 4)
+raw[output] = "a"
+finish(0)
+assert(lookup.lookup("test") == "a")
+
+-- A stale completion, even without an event, gets one retry. Further
+-- changes release both waiters without publishing an outdated result.
+baseline = starts
+local replies = {}
+local function reply() replies[#replies+1] = lookup.lookup("test") or "-" end
+lookup.refresh(reply); lookup.ensureFresh(reply)
+local late = finish
+raw[csv] = alternate
+finish(0)
+assert(starts == baseline + 2 and #replies == 0 and lookup.status().refreshing)
+late(0)
+assert(starts == baseline + 2 and #replies == 0 and lookup.status().refreshing)
+raw[csv], raw[output] = original, "b"
+changed({csv}); finish(0)
+assert(starts == baseline + 2 and table.concat(replies) == "--" and not lookup.status().ready)
+raw[output] = "a"
+lookup.ensureFresh(function() lookup.ensureFresh(reply) end)
+finish(0)
+assert(starts == baseline + 3 and table.concat(replies) == "--a")
+
+-- Read and hash failures cannot be mistaken for proof of unchanged bytes.
+for _, fault in ipairs({"read", "hash"}) do
+  baseline = starts
+  readError, failHash = fault == "read", fault == "hash"
+  changed({csv}); lookup.ensureFresh(reply); finish(0)
+  assert(starts == baseline + 1 and not lookup.status().ready and openFiles == 0)
+  readError, failHash = false, false
+  ensure(); finish(0)
+  assert(lookup.lookup("test") == "a")
+end
+assert(table.concat(replies) == "--a--")
+baseline = starts
+lookup.refresh(reply); changed({csv}); finish(1)
+assert(lookup.status().refreshing and starts == baseline + 2)
+changed({csv}); finish(1)
+assert(not lookup.status().ready and starts == baseline + 2 and table.concat(replies) == "--a---")
+
+-- Legacy metadata or an unavailable hash facility must never suppress events.
+for _, old in ipairs({true, false}) do
+  raw[output], hs.hash = old and "good" or "a", old and hash or nil
+  baseline = starts
+  lookup = module.new("/mock")
+  assert(lookup.status().ready and starts == baseline)
+  changed({csv})
+  assert(starts == baseline + 1 and not lookup.lookup("test"))
+  finish(0)
+  assert(lookup.status().ready)
+end
+hs.hash = hash
+lookup.refresh(reply)
+late = finish
+lookup.stop(); late(0); changed({csv})
+assert(not lookup.status().ready and not lookup.status().refreshing and table.concat(replies) == "--a---")
 assert(openFiles == 0)
 print("Oversized index evidence tests passed")
 print("English index refresh tests passed")
