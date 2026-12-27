@@ -4,6 +4,11 @@ import CoreServices
 // Only the test build links these two Dictionary Services replacements.
 // Entries model raw publisher text. The production helper still parses every field.
 private let entries = [
+    "survey": "survey A. noun | pronunciation | 调查",
+    "record": "record² B. noun & transitive verb | pronunciation | 记录",
+    "appendix a. glossary": "Appendix A. Glossary | noun 术语表",
+    "proper noun": "proper noun | noun 专有名词",
+    "surveying": "survey | noun 调查",
     "hello": "hello | noun ① 你好 ▸ hello there 例句",
     "performance": "performance | noun 表现",
     "response": "response | noun 回复",
@@ -25,6 +30,9 @@ private let entries = [
 ]
 
 func DCSGetTermRangeInString(_ dictionary: DCSDictionary?, _ text: CFString, _ offset: CFIndex) -> CFRange {
+    if (text as String) == "surveying" {
+        return CFRange(location: 0, length: "survey".utf16.count)
+    }
     let found = entries[(text as String).lowercased()] != nil
     return CFRange(location: found ? 0 : kCFNotFound, length: found ? CFStringGetLength(text) : 0)
 }

@@ -77,7 +77,7 @@ class HelperTests(unittest.TestCase):
 
     def test_dictionary_parser_with_synthetic_entries(self):
         if self.health["dictionaryChinese"] == "available":
-            if os.environ.get("ALWAYS_TEST_DICTIONARY_FIXTURE") != "1":
+            if os.environ.get("CI") != "true" and os.environ.get("ALWAYS_TEST_DICTIONARY_FIXTURE") != "1":
                 self.skipTest("Native matrix active. ALWAYS_TEST_DICTIONARY_FIXTURE=1 runs both.")
         else:
             self.check_translation(query("hello"), kind="word")
@@ -87,6 +87,20 @@ class HelperTests(unittest.TestCase):
                             "tests/DictionaryFixtures.swift", "-o", str(helper)],
                            cwd=PROJECT, check=True, timeout=90)
             self.check_dictionary(helper)
+            for text, gloss, tags in [("survey", "调查", ["名词"]),
+                                      ("record", "记录", ["名词", "及物动词"]),
+                                      ("Appendix A. Glossary", "术语表", ["名词"]),
+                                      ("proper noun", "专有名词", ["名词"])]:
+                with self.subTest(heading=text):
+                    entry = query(text, helper)
+                    self.assertTrue(entry["ok"], entry)
+                    self.assertEqual(entry.get("engine"), "apple_dictionary", entry)
+                    self.assertEqual(entry["lookupTerm"], text)
+                    self.assertEqual(entry["result"], gloss)
+                    self.assertEqual(entry["partsOfSpeech"], tags)
+                    self.assertEqual(entry["partOfSpeechSource"], "dictionary")
+            # A range covering only "survey" must not masquerade as an inflection.
+            self.check_translation(query("surveying", helper), kind="word", unknown=True)
 
     def check_translation(self, result, *, kind, unknown=False):
         self.assertNotIn("lookupTerm", result)
