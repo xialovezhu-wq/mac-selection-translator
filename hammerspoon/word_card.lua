@@ -290,23 +290,7 @@ end
 -- The decimal suffix keeps the full signed rowid for the join, even above 2^53.
 local winner = "min(CASE WHEN instr(zh, ?) > 0 THEN sort_key END)"
 
-local function batchSamples(match, senses)
-  local hints, slots, requests, count = {}, {}, {}, 0
-  for i, s in ipairs(senses) do
-    if not s.blocks or #s.blocks == 0 then
-      local start = #requests
-      for hint in sampleHints(s.gloss) do
-        if #requests == 24 then return end
-        if not slots[hint] then hints[#hints+1] = hint; slots[hint] = #hints end
-        requests[#requests+1] = {i, slots[hint]}
-      end
-      if #requests > start then count = count + 1 end
-    end
-  end
-  -- Direct queries win for one or two senses. Pad unused parameters with
-  -- NULL to share a bounded set of statements across larger cards.
-  if count < 3 then return end
-  local width = math.ceil(#hints / 8) * 8
+local function sampleRows(match, hints, width)
   local batchQuery = batches[width]
   if not batchQuery then
     -- LIMIT -1 keeps this as a streaming subquery so overlapping hints
@@ -334,6 +318,61 @@ local function batchSamples(match, senses)
   end
   batchQuery:reset()
   if status ~= hs.sqlite3.DONE then return end
+  return rows
+end
+
+-- For a large card, each column belongs to one sense. Only ask for its
+-- next hint if the previous one had no row, even when decoding would fail.
+local function stagedSamples(match, hints, requests)
+  local starts, picks = {}, {}
+  for k, pair in ipairs(requests) do
+    local i = pair[1]
+    starts[i] = starts[i] or k
+    if k - starts[i] >= 4 then return end
+  end
+  for rank = 0, 3 do
+    local columns = {}
+    for i, start in pairs(starts) do
+      local pair = requests[start+rank]
+      if not picks[i] and pair and pair[1] == i then columns[i] = hints[pair[2]] end
+    end
+    if not next(columns) then break end
+    local rows = sampleRows(match, columns, 8)
+    if not rows then return end
+    for i, row in pairs(rows) do picks[i] = row end
+  end
+  return picks
+end
+
+local function batchSamples(match, senses)
+  local hints, slots, requests, count = {}, {}, {}, 0
+  local limit = 24
+  for i, s in ipairs(senses) do
+    if not s.blocks or #s.blocks == 0 then
+      local start = #requests
+      for hint in sampleHints(s.gloss) do
+        if #requests == limit then
+          -- Extend only for eight slots, four hints each, and at most
+          -- 30 UTF-8 characters' worth of bytes per ordinary gloss.
+          if limit == 32 or #senses > 8 then return end
+          for _, item in ipairs(senses) do
+            if type(item.gloss) ~= "string" or #item.gloss > 120 then return end
+            if item.blocks and (type(item.blocks) ~= "table" or getmetatable(item.blocks) ~= nil) then return end
+          end
+          limit = 32
+        end
+        if not slots[hint] then hints[#hints+1] = hint; slots[hint] = #hints end
+        requests[#requests+1] = {i, slots[hint]}
+      end
+      if #requests > start then count = count + 1 end
+    end
+  end
+  -- Direct queries win for one or two senses. Pad unused parameters with
+  -- NULL to share a bounded set of statements across larger cards.
+  if count < 3 then return end
+  if #requests > 24 then return stagedSamples(match, hints, requests) end
+  local rows = sampleRows(match, hints, math.ceil(#hints / 8) * 8)
+  if not rows then return end
 
   -- Resolve by the gloss's hint order, independent of the SQL result order.
   local picks = {}
