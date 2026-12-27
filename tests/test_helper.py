@@ -41,7 +41,8 @@ class HelperTests(unittest.TestCase):
                                     ("children", "child"), ("went", "go")]:
             with self.subTest(selected=selected):
                 result = lookup(selected)
-                self.assertEqual(result["lookupTerm"].lower(), canonical)
+                term = result["lookupTerm"]
+                self.assertEqual(term if selected in ("children", "went") else term.lower(), canonical)
                 self.assertEqual(result["result"], lookup(canonical)["result"])
         for word, expected in [("idealists", "名词"), ("beautiful", "形容词"),
                                ("quickly", "副词"), ("students", "名词")]:
@@ -104,7 +105,7 @@ class HelperTests(unittest.TestCase):
             ("She studies English every morning. She wants to become a teacher.", False, ["英语", "老师|教师"]),
             ("Idealists hope to improve the world.", False, ["世界"]),
             ("A beautiful mouse reads the newspaper.", False, ["报"]),
-            ("I love you", True, ["^我爱你$"]),
+            ("I love you", True, [r"\A我爱你\Z"]),
         ]
         for text, force, patterns in cases:
             with self.subTest(text=text):
