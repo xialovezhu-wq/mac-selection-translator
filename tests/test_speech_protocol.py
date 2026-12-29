@@ -12,12 +12,10 @@ HELPER = ROOT / "build/SpeechHelper.app/Contents/MacOS/SpeechHelper"
 
 
 class SpeechProtocolTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.catalog = json.loads(subprocess.check_output([str(HELPER), "--catalog"], text=True, timeout=10))
-
     def render_with_open_stdin(self, language, voice=None):
-        installed = next((v for v in self.catalog if v["language"] == language and v["recommended"]), None)
+        # A previous render can change the next request's installed voices.
+        catalog = json.loads(subprocess.check_output([str(HELPER), "--catalog"], text=True, timeout=10))
+        installed = next((v for v in catalog if v["language"] == language and v["recommended"]), None)
         if not installed:
             self.skipTest("No installed reading voice for " + language)
         with tempfile.TemporaryDirectory() as directory:
@@ -42,16 +40,20 @@ class SpeechProtocolTests(unittest.TestCase):
                             break
                         data.extend(chunk)
                         self.assertLessEqual(len(data), 65536, "Excess speech metadata")
-                    self.assertEqual(process.wait(timeout=2), 0)
+                    code = process.wait(timeout=2)
                 finally:
                     if process.poll() is None:
                         process.kill()
             collected = [json.loads(line) for line in data.splitlines()]
+            # Preserve a useful failure code without logging the selection or the full voice record.
+            self.assertEqual(code, 0, [(event.get("event"), event.get("error")) for event in collected])
             self.assertIn([event["event"] for event in collected],
                           (["resolved", "finished"], ["resolved", "started", "finished"]))
             first = collected[0]
             self.assertEqual(first["voice"]["language"], language)
+            self.assertEqual(first["requestedVoice"], request["voiceIdentifier"])
             if voice is None:
+                self.assertIsNone(first.get("fallbackReason"))
                 self.assertEqual(first["voice"]["identifier"], installed["identifier"])
             self.assertGreater(collected[-1]["frames"], 0)
             audio = Path(request["outputPath"])
@@ -72,6 +74,8 @@ class SpeechProtocolTests(unittest.TestCase):
     def test_missing_voice_reports_same_accent_fallback(self):
         result = self.render_with_open_stdin("en-GB", "com.apple.missing.test-fixture")
         self.assertTrue(result["fallbackReason"])
+        self.assertTrue(result["voice"]["identifier"])
+        self.assertNotEqual(result["voice"]["identifier"], "com.apple.missing.test-fixture")
         self.assertEqual(result["requestedVoice"], "com.apple.missing.test-fixture")
 
     def test_american_voice_is_instantiated_in_its_own_accent(self):

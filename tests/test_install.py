@@ -29,8 +29,15 @@ class InstallTests(unittest.TestCase):
     def test_malformed_markers_fail_before_editing(self):
         for text in [installer.BEGIN, installer.END, installer.END + installer.BEGIN,
                      installer.BEGIN + installer.END + installer.BEGIN + installer.END]:
-            with self.assertRaises(ValueError):
-                installer.remove_block(text)
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as folder:
+                config = Path(folder)
+                init = config / "init.lua"
+                initial = ("-- unrelated\n" + text + "\n").encode()
+                init.write_bytes(initial)
+                with self.assertRaises(ValueError):
+                    installer.install(config, True)
+                self.assertEqual(init.read_bytes(), initial)
+                self.assertEqual(list(config.iterdir()), [init])
 
     def test_speech_only_preserves_config_translation_and_personal_data(self):
         with tempfile.TemporaryDirectory() as directory:
