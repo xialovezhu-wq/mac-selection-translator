@@ -59,23 +59,33 @@ func speechCatalog() -> [SpeechVoice] {
     }
 }
 
-func resolveSpeechVoice(language: String, preferred: String?, catalog: [SpeechVoice]) throws
-    -> (SpeechVoice, String?) {
-    let eligible = catalog.filter { $0.language == language }
-    if let preferred, !preferred.isEmpty,
-       let selected = eligible.first(where: { $0.identifier == preferred }) {
-        return (selected, nil)
-    }
-    let humanVoices = eligible.filter(\.recommended)
-    guard !humanVoices.isEmpty else { throw SpeechFailure.noVoiceForAccent }
+func resolveSpeechVoice<Voice>(language: String, preferred: String?, catalog: () -> [SpeechVoice],
+                               create: (String) -> Voice?) throws
+    -> (choice: SpeechVoice, instance: Voice, fallback: String?) {
+    let requested = preferred ?? ""
     let familiar = ["en-US": "Samantha", "en-GB": "Daniel", "zh-CN": "Tingting"][language]
-    let ranked = humanVoices.sorted {
-        if $0.quality != $1.quality { return $0.quality > $1.quality }
-        if ($0.name == familiar) != ($1.name == familiar) { return $0.name == familiar }
-        return $0.identifier < $1.identifier
+    var attempted = Set<String>()
+    // An advertised voice may be unavailable at creation time. Refresh once
+    // only after exhausting the first list, and never attempt an ID twice.
+    for _ in 0..<2 {
+        let eligible = catalog().filter { $0.language == language }
+        if !requested.isEmpty, let selected = eligible.first(where: { $0.identifier == requested }),
+           attempted.insert(requested).inserted, let voice = create(requested) {
+            return (selected, voice, nil)
+        }
+        let ranked = eligible.filter(\.recommended).sorted {
+            if $0.quality != $1.quality { return $0.quality > $1.quality }
+            if ($0.name == familiar) != ($1.name == familiar) { return $0.name == familiar }
+            return $0.identifier < $1.identifier
+        }
+        for candidate in ranked where attempted.insert(candidate.identifier).inserted {
+            guard let voice = create(candidate.identifier) else { continue }
+            let reason = requested.isEmpty ? nil : "所选声音不可用，暂用同口音的可用声音；已保存的选择未被覆盖。"
+            return (candidate, voice, reason)
+        }
+        guard !attempted.isEmpty else { throw SpeechFailure.noVoiceForAccent }
     }
-    let reason = preferred == nil || preferred == "" ? nil : "所选声音不可用，暂用同口音的可用声音；已保存的选择未被覆盖。"
-    return (ranked[0], reason)
+    throw SpeechFailure.voiceCreationFailed
 }
 
 let speechSample = "Hello. Comfortable. Development. Opportunity. Children. Went. Responses. I usually go to the gym in the morning. What I enjoy most is learning something new."
@@ -170,12 +180,10 @@ final class SpeechRun: NSObject, AVSpeechSynthesizerDelegate {
     func start() {
         do {
             try request.validate()
-            let (choice, fallback) = try resolveSpeechVoice(language: request.language,
-                preferred: request.voiceIdentifier, catalog: speechCatalog())
+            let (choice, voice, fallback) = try resolveSpeechVoice(
+                language: request.language, preferred: request.voiceIdentifier,
+                catalog: speechCatalog, create: AVSpeechSynthesisVoice.init(identifier:))
             fallbackReason = fallback
-            guard let voice = AVSpeechSynthesisVoice(identifier: choice.identifier) else {
-                throw SpeechFailure.voiceCreationFailed
-            }
             guard voice.identifier == choice.identifier && voice.language == request.language else {
                 throw SpeechFailure.voiceMismatch
             }

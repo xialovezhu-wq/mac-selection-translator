@@ -74,6 +74,8 @@ class SpeechProtocolTests(unittest.TestCase):
     def test_missing_voice_reports_same_accent_fallback(self):
         result = self.render_with_open_stdin("en-GB", "com.apple.missing.test-fixture")
         self.assertTrue(result["fallbackReason"])
+        self.assertTrue(result["voice"]["identifier"])
+        self.assertNotEqual(result["voice"]["identifier"], "com.apple.missing.test-fixture")
         self.assertEqual(result["requestedVoice"], "com.apple.missing.test-fixture")
 
     def test_american_voice_is_instantiated_in_its_own_accent(self):
